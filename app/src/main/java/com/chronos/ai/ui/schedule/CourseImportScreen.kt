@@ -90,7 +90,9 @@ fun CourseImportScreen(
     initialCookie: String,
     onBack: () -> Unit
 ) {
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(2) }
+    var warnings by remember { mutableStateOf(emptyList<String>()) }
+    var saving by remember { mutableStateOf(false) }
     var urlInput by rememberSaveable { mutableStateOf(initialPortalUrl.ifBlank { DEFAULT_JWGL_URL }) }
     var rawTextInput by rememberSaveable { mutableStateOf("") }
     var isParsing by remember { mutableStateOf(false) }
@@ -148,8 +150,13 @@ fun CourseImportScreen(
                 .padding(innerPadding)
         ) {
             TabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("教务 WebView 抓取") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("文本 / .ics 导入") })
+                listOf("原校正方", "文本 / ICS", "多校通用").forEachIndexed { i, label ->
+                    Tab(selected = selectedTab == i, enabled = !isParsing, onClick = {
+                        selectedTab = i
+                        statusMessage = null
+                        warnings = emptyList()
+                    }, text = { Text(label) })
+                }
             }
 
             if (isParsing) {
@@ -192,7 +199,12 @@ fun CourseImportScreen(
                 )
             }
 
-            if (selectedTab == 0) {
+            if (selectedTab == 2) {
+                UniversityImport { result ->
+                    warnings = result.warnings
+                    parsedCourses = result.courses
+                }
+            } else if (selectedTab == 0) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -522,13 +534,18 @@ fun CourseImportScreen(
 
     parsedCourses?.let { preview ->
         AlertDialog(
-            onDismissRequest = { parsedCourses = null },
-            title = { Text("解析成功：共 ${preview.size} 门课程") },
+            onDismissRequest = { if (!saving) parsedCourses = null },
+            title = { Text("核对课表 · ${preview.size} 条上课记录") },
             text = {
                 LazyColumn(modifier = Modifier.height(220.dp)) {
+                    item {
+                        Text("确认后将替换现有课表。" + if (selectedTab != 0) "为避免被原校课表覆盖，将关闭教务自动同步。" else "")
+                        if (warnings.isNotEmpty()) Text("有 ${warnings.size} 处未导入，请检查后再决定是否覆盖。\n" +
+                            warnings.take(4).joinToString("\n"), color = MaterialTheme.colorScheme.error)
+                    }
                     items(preview) { c ->
                         Text(
-                            text = "• ${c.courseName} (周${c.dayOfWeek} ${c.startTime}-${c.endTime} ${c.location})",
+                            text = "• ${c.courseName} (周${c.dayOfWeek} ${c.startTime}-${c.endTime} ${c.location}) · ${c.startWeek}–${c.endWeek}周${listOf("", "（单）", "（双）").getOrElse(c.weekType) { "" }}",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(vertical = 3.dp)
                         )
@@ -536,29 +553,36 @@ fun CourseImportScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = !saving && preview.isNotEmpty(), onClick = {
+                    saving = true
                     scope.launch {
-                        scheduleRepository.replaceAllCourses(preview)
-                        val currentUrl = webViewRef?.url
-                        val currentCookie = currentUrl?.let { CookieManager.getInstance().getCookie(it) }.orEmpty()
-                        val savedScheduleUrl = if (currentUrl?.contains("xskbcx", ignoreCase = true) == true) {
-                            currentUrl
-                        } else {
-                            AppConfig.DEFAULT_COURSE_SCHEDULE_URL
-                        }
-                        appPreferences.saveSchoolSession(
-                            cookie = currentCookie,
-                            scheduleUrl = savedScheduleUrl
-                        )
-                        parsedCourses = null
-                        onBack()
+                        try {
+                            if (selectedTab != 0) {
+                                appPreferences.setAutoSyncCoursesEnabled(false)
+                            } else {
+                                val url = webViewRef?.url
+                                if (url != null && isSchoolUrl(url)) {
+                                    appPreferences.saveSchoolSession(
+                                        cookie = CookieManager.getInstance().getCookie(url).orEmpty(),
+                                        scheduleUrl = url.takeIf { it.contains("xskbcx", true) } ?: AppConfig.DEFAULT_COURSE_SCHEDULE_URL
+                                    )
+                                }
+                            }
+                            scheduleRepository.replaceAllCourses(preview)
+                            parsedCourses = null
+                            onBack()
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) {
+                            parsedCourses = null
+                            statusMessage = "保存失败，请检查存储空间和同步设置"
+                        } finally { saving = false }
                     }
                 }) {
                     Text("覆盖现有课表")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { parsedCourses = null }) {
+                TextButton(enabled = !saving, onClick = { parsedCourses = null }) {
                     Text("取消")
                 }
             }

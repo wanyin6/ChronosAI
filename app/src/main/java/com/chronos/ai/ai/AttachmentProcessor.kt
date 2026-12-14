@@ -370,7 +370,8 @@ class AttachmentProcessor(private val context: Context) {
         xmlBytes: ByteArray,
         sharedStrings: List<String>,
         dateStyleIndices: Set<Int>,
-        preview: Boolean = true
+        preview: Boolean = true,
+        onRow: ((List<String>) -> Unit)? = null
     ): String {
         val sb = StringBuilder()
         val parser = Xml.newPullParser()
@@ -431,6 +432,10 @@ class AttachmentProcessor(private val context: Context) {
                     "row" -> {
                         if (rowMap.isNotEmpty()) {
                             val maxCol = rowMap.lastKey().coerceIn(0, if (preview) 30 else 16383)
+                            if (onRow != null) {
+                                require(maxCol < 256 && rowCount++ < 5000) { "请仅保留课表工作区" }
+                                onRow((0..maxCol).map { rowMap[it].orEmpty() })
+                            }
                             val line = (0..maxCol).joinToString(" | ") { col ->
                                 rowMap[col].orEmpty()
                             }.trimEnd(' ', '|')

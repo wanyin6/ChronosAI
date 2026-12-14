@@ -295,6 +295,7 @@ private fun WeeklyCoursesTab(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = when {
+                                !autoSyncEnabled -> "原校教务自动同步已关闭"
                                 savedStudentIdMasked != null ->
                                     "已启用自动续期（$savedStudentIdMasked · 仅存本地）"
                                 hasCookie ->
@@ -344,7 +345,7 @@ private fun WeeklyCoursesTab(
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(4.dp))
                         }
-                        Text("立即同步", style = MaterialTheme.typography.labelMedium)
+                        Text("同步原校", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -363,7 +364,7 @@ private fun WeeklyCoursesTab(
             ) {
                 Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("教务导入")
+                Text("课表导入")
             }
             Button(
                 onClick = onAddManual,
@@ -420,7 +421,7 @@ private fun WeeklyCoursesTab(
                 Text("暂无课程数据", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "可点击右上“手动加课”录入，或点击“教务导入”一键抓取。",
+                    text = "可点击右上“手动加课”录入，或点击“课表导入”选择多校通用导入。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -432,7 +433,7 @@ private fun WeeklyCoursesTab(
                 startMonday = startMonday,
                 currentWeek = currentWeek,
                 viewingWeek = viewingWeek,
-                onChangeWeek = { viewingWeek = it.coerceIn(1, 25) },
+                onChangeWeek = { viewingWeek = it.coerceIn(1, 52) },
                 onCourseClick = { selectedGridCourse = it }
             )
         } else {
@@ -541,13 +542,8 @@ private fun WeeklyCourseGrid(
     var swipeAccum by remember { mutableFloatStateOf(0f) }
 
     val dayHeaders = listOf("一", "二", "三", "四", "五", "六", "日")
-    val slots = listOf(
-        "1-2\n08:10" to 0,
-        "3-4\n10:05" to 1,
-        "5-6\n14:30" to 2,
-        "7-8\n16:20" to 3,
-        "9-10\n19:30" to 4
-    )
+    val slots = remember(courses) { courses.map { it.startTime }.distinct().sorted() }
+    val cells = remember(weekCourses) { weekCourses.groupBy { it.dayOfWeek to it.startTime } }
     val isDarkTheme = isSystemInDarkTheme()
     val palette = if (isDarkTheme) {
         listOf(
@@ -569,17 +565,6 @@ private fun WeeklyCourseGrid(
         )
     }
 
-    fun mapSlotIndex(startTime: String): Int {
-        val hhmm = startTime.take(5)
-        return when {
-            hhmm < "09:50" -> 0
-            hhmm < "13:00" -> 1
-            hhmm < "16:10" -> 2
-            hhmm < "18:30" -> 3
-            else -> 4
-        }
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -590,7 +575,7 @@ private fun WeeklyCourseGrid(
                     onDragEnd = {
                         if (swipeAccum > 100f && viewingWeek > 1) {
                             onChangeWeek(viewingWeek - 1)
-                        } else if (swipeAccum < -100f && viewingWeek < 25) {
+                        } else if (swipeAccum < -100f && viewingWeek < 52) {
                             onChangeWeek(viewingWeek + 1)
                         }
                         swipeAccum = 0f
@@ -629,7 +614,7 @@ private fun WeeklyCourseGrid(
                 )
                 IconButton(
                     onClick = { onChangeWeek(viewingWeek + 1) },
-                    enabled = viewingWeek < 25,
+                    enabled = viewingWeek < 52,
                     modifier = Modifier.size(32.dp)
                 ) {
                     Icon(Icons.Default.ChevronRight, contentDescription = "下一周", modifier = Modifier.size(18.dp))
@@ -679,7 +664,7 @@ private fun WeeklyCourseGrid(
         }
         Spacer(Modifier.height(4.dp))
 
-        slots.forEach { (slotLabel, slotIdx) ->
+        slots.forEach { slotLabel ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -697,7 +682,7 @@ private fun WeeklyCourseGrid(
                         .padding(top = 6.dp)
                 )
                 (1..7).forEach { dow ->
-                    val cellCourses = weekCourses.filter { it.dayOfWeek == dow && mapSlotIndex(it.startTime) == slotIdx }
+                    val cellCourses = cells[dow to slotLabel].orEmpty()
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -714,7 +699,7 @@ private fun WeeklyCourseGrid(
                             )
                         } else {
                             cellCourses.forEach { course ->
-                                val colorPair = palette[kotlin.math.abs(course.courseName.hashCode()) % palette.size]
+                                val colorPair = palette[Math.floorMod(course.courseName.hashCode(), palette.size)]
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1319,7 +1304,7 @@ private fun SchoolAccountDialog(
                     tint = MaterialTheme.colorScheme.primary
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("教务账号自动续期")
+                Text("原校正方账号自动续期")
             }
         },
         text = {
@@ -1331,7 +1316,7 @@ private fun SchoolAccountDialog(
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
-                        text = "隐私保护：学号与密码仅通过 Android Keystore (AES-256) 硬件加密保存在本机，绝不上传至任何 AI 或第三方服务器；仅在 Cookie 过期时直连学校官方教务静默续期。",
+                        text = "仅适用 zfjw.fjlzy.com。其他高校请使用多校通用导入。学号与密码仅通过 Android Keystore (AES-256) 硬件加密保存在本机，绝不上传至任何 AI 或第三方服务器；仅在 Cookie 过期时直连学校官方教务静默续期。",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(10.dp)
                     )

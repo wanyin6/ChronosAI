@@ -297,6 +297,7 @@ class CourseSyncEngine(
         if (targetUrl.contains("jwglxt/kbcx/xskbcx", ignoreCase = true)) {
             val zfCourses = tryFetchZfSoftCourses(targetUrl, htmlBody, latestCookie)
             if (!zfCourses.isNullOrEmpty()) {
+                if (isAuto && !appPreferences.getConfig().autoSyncCoursesEnabled) return@withContext Result.success("已停止自动同步")
                 scheduleRepository.replaceAllCourses(zfCourses)
                 val successMsg = "${nowLabel()} 同步成功（${zfCourses.size} 门课·正方原生）"
                 appPreferences.setLastCourseSyncInfo(successMsg)
@@ -317,6 +318,7 @@ class CourseSyncEngine(
             return@withContext Result.failure(IllegalStateException(msg))
         }
 
+        if (isAuto && !appPreferences.getConfig().autoSyncCoursesEnabled) return@withContext Result.success("已停止自动同步")
         scheduleRepository.replaceAllCourses(aiCourses)
         val successMsg = "${nowLabel()} 同步成功（${aiCourses.size} 门课）"
         appPreferences.setLastCourseSyncInfo(successMsg)

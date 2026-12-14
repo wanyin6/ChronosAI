@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_bg_solid">#F4F8FF</color>
+    <color name="widget_bg_stroke">#DBEAFE</color>
+    <color name="widget_title_text">#0F172A</color>
+    <color name="widget_badge_bg">#DBEAFE</color>
+    <color name="widget_accent_text">#1D4ED8</color>
+    <color name="widget_course_text">#1E3A8A</color>
+    <color name="widget_secondary_text">#475569</color>
+    <color name="widget_task_primary_text">#334155</color>
+</resources>

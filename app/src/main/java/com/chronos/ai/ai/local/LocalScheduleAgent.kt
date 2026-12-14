@@ -1,0 +1,297 @@
+package com.chronos.ai.ai.local
+
+import com.chronos.ai.ai.ChatMode
+import com.chronos.ai.ai.GeneratedTasksCardPayload
+import com.chronos.ai.ai.ToolExecutor
+import com.chronos.ai.ai.ToolRegistry
+import com.chronos.ai.ai.WebSearchClient
+import com.chronos.ai.data.local.dao.ChatMessageDao
+import com.chronos.ai.data.local.datastore.AppPreferences
+import com.chronos.ai.data.local.entity.ChatCardType
+import com.chronos.ai.data.local.entity.ChatMessageEntity
+import com.chronos.ai.data.local.entity.TaskStatus
+import com.chronos.ai.data.remote.OpenAiClientFactory
+import com.chronos.ai.data.repository.ScheduleRepository
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.time.DayOfWeek
+import java.time.LocalDate
+
+/**
+ * 仅在启用“本地离线模型”时生效的专属排期流水线：
+ * 1. 自动注入未来 14 天精确日期-星期对照表（防止小模型算错日期）
+ * 2. 自动注入未来 7 天课表与已有待办（单轮直出，免去多轮 Tool Calling）
+ * 3. 强容错提取 JSON 并复用 ToolExecutor 落库与挂载 DDL 闹钟
+ * （云端 BYOK 模型完全不走此流水线，保持原有标准多轮 Tool Calling）
+ */
+class LocalScheduleAgent(
+    private val localModelManager: LocalModelManager,
+    private val localLlmEngine: LocalLlmEngine,
+    private val scheduleRepository: ScheduleRepository,
+    private val chatMessageDao: ChatMessageDao,
+    private val toolExecutor: ToolExecutor,
+    private val appPreferences: AppPreferences,
+    private val webSearchClient: WebSearchClient? = null
+) {
+    private val json = OpenAiClientFactory.json
+
+    suspend fun sendUserMessage(
+        userText: String,
+        mode: ChatMode = ChatMode.SCHEDULE,
+        displayContent: String? = null
+    ): Result<ChatMessageEntity> {
+        val trimmed = userText.trim()
+        if (trimmed.isBlank()) {
+            return Result.failure(IllegalArgumentException("消息内容不能为空"))
+        }
+        val shownUserText = displayContent?.takeIf { it.isNotBlank() } ?: trimmed
+
+        val config = appPreferences.getConfig()
+        val modelId = config.selectedLocalModelId
+        if (!localModelManager.isModelDownloaded(modelId)) {
+            val spec = localModelManager.findSpec(modelId)
+            val errMsg = "尚未下载本地离线模型「${spec.displayName}」，请前往「课表与设置 → 模型与系统设置」一键下载后使用。"
+            chatMessageDao.insert(ChatMessageEntity(role = "user", content = shownUserText))
+            val tip = ChatMessageEntity(role = "assistant", content = errMsg)
+            chatMessageDao.insert(tip)
+            return Result.failure(IllegalStateException(errMsg))
+        }
+
+        chatMessageDao.insert(ChatMessageEntity(role = "user", content = shownUserText))
+
+        val today = LocalDate.now()
+        val weekNumber = scheduleRepository.calculateTeachingWeek(today, config.semesterStartDate)
+        val systemPrompt = if (mode == ChatMode.ACTIVITY_CHECK) {
+            buildLocalActivityCheckPrompt(today, weekNumber)
+        } else {
+            val webContext = if (config.webSearchEnabled && webSearchClient != null && shouldSearchWeb(trimmed)) {
+                val items = webSearchClient.search(trimmed, limit = 4).getOrNull().orEmpty()
+                if (items.isNotEmpty()) {
+                    items.joinToString("\n") { "- ${it.title}：${it.snippet}" }
+                } else ""
+            } else ""
+            buildLocalSystemPrompt(today, weekNumber, config.customSystemPrompt, webContext)
+        }
+
+        val modelFile = localModelManager.getModelFile(modelId)
+        val rawOutput = localLlmEngine.generate(
+            modelFile = modelFile,
+            systemPrompt = systemPrompt,
+            userPrompt = trimmed,
+            maxTokens = if (mode == ChatMode.ACTIVITY_CHECK) 512 else 768
+        ).getOrElse { err ->
+            val errEntity = ChatMessageEntity(
+                role = "assistant",
+                content = "本地模型推理失败：${err.message ?: "内存不足或模型异常"}"
+            )
+            chatMessageDao.insert(errEntity)
+            return Result.failure(err)
+        }
+
+        // 活动评估模式：严格只读，直接返回模型判断文本，绝不落库
+        if (mode == ChatMode.ACTIVITY_CHECK) {
+            val finalMsg = ChatMessageEntity(
+                role = "assistant",
+                content = rawOutput.trim().ifBlank { "未能生成评估结果，请补充活动的具体日期和时间后重试。" },
+                cardType = ChatCardType.NONE,
+                cardPayloadJson = null
+            )
+            val insertedId = chatMessageDao.insert(finalMsg)
+            return Result.success(finalMsg.copy(id = insertedId))
+        }
+
+        val (replyText, affectedIds) = parseAndExecuteLocalOutput(rawOutput)
+        val hasCard = affectedIds.isNotEmpty()
+        val finalMsg = ChatMessageEntity(
+            role = "assistant",
+            content = replyText,
+            cardType = if (hasCard) ChatCardType.GENERATED_TASKS else ChatCardType.NONE,
+            cardPayloadJson = if (hasCard) {
+                json.encodeToString(GeneratedTasksCardPayload(affectedIds))
+            } else {
+                null
+            }
+        )
+        val insertedId = chatMessageDao.insert(finalMsg)
+        return Result.success(finalMsg.copy(id = insertedId))
+    }
+
+    private suspend fun buildLocalActivityCheckPrompt(
+        today: LocalDate,
+        weekNumber: Int
+    ): String {
+        val dateTable = (0L..13L).joinToString("\n") { offset ->
+            val d = today.plusDays(offset)
+            val tag = when (offset) {
+                0L -> "(今天)"
+                1L -> "(明天)"
+                2L -> "(后天)"
+                else -> ""
+            }
+            "- $d = ${dowCn(d.dayOfWeek)}$tag"
+        }
+
+        val snapshots = scheduleRepository.getScheduleAndTasksInRange(
+            today.toString(),
+            today.plusDays(13).toString()
+        )
+        val scheduleSummary = snapshots.joinToString("\n") { day ->
+            val coursesStr = if (day.courses.isEmpty()) "无课" else {
+                day.courses.joinToString("；") { "${it.startTime}-${it.endTime} ${it.courseName}" }
+            }
+            val activeTasks = day.tasks.filter { it.status != TaskStatus.DONE }
+            val fixedTasks = activeTasks.filter { !it.scheduledTime.isNullOrBlank() }
+            val flexTasks = activeTasks.filter { it.scheduledTime.isNullOrBlank() }
+            val fixedStr = if (fixedTasks.isEmpty()) "无" else {
+                fixedTasks.joinToString("；") { "${it.scheduledTime} ${it.title}" }
+            }
+            val flexStr = if (flexTasks.isEmpty()) "无" else {
+                flexTasks.joinToString("；") { it.title }
+            }
+            "${day.date}(${dowCn(LocalDate.parse(day.date).dayOfWeek)}): 课程[$coursesStr] | 固定时间任务[$fixedStr] | 全天弹性待办[$flexStr]"
+        }
+
+        return """
+你是活动冲突评估助手 Chronos AI（第 $weekNumber 教学周，只读评估模式）。
+【未来14天日期对照表（必须严格查表）】
+$dateTable
+
+【未来14天课表与日程】
+$scheduleSummary
+
+【判定规则（严格遵守）】
+1. 活动时间与对应日期的「课程」或「固定时间任务」时间重叠 → 判定为冲突，不可参加（或部分冲突）。
+2. 活动时间段没有课且没有固定时间任务，即使当天有「全天弹性待办」也不冲突 → 判定为可以参加。
+3. 严禁输出 JSON，不要创建任何任务，直接用简洁中文回复：
+   - 首行明确写：`✅ 可以参加`、`❌ 时间冲突，不能参加` 或 `⚠️ 部分时间冲突`；
+   - 接着说明活动时间、核对到的课程/固定日程情况以及简短建议。
+        """.trimIndent()
+    }
+
+    private fun shouldSearchWeb(text: String): Boolean {
+        val keywords = listOf("考试时间", "什么时候", "几号", "哪天", "查询", "搜索", "四级", "六级", "考研", "教资", "放假", "最新")
+        return keywords.any { text.contains(it) }
+    }
+
+    private suspend fun buildLocalSystemPrompt(
+        today: LocalDate,
+        weekNumber: Int,
+        customPersona: String,
+        webContext: String
+    ): String {
+        val dateTable = (0L..13L).joinToString("\n") { offset ->
+            val d = today.plusDays(offset)
+            val tag = when (offset) {
+                0L -> "(今天)"
+                1L -> "(明天)"
+                2L -> "(后天)"
+                else -> ""
+            }
+            "- $d = ${dowCn(d.dayOfWeek)}$tag"
+        }
+
+        val snapshots = scheduleRepository.getScheduleAndTasksInRange(
+            today.toString(),
+            today.plusDays(6).toString()
+        )
+        val scheduleSummary = snapshots.joinToString("\n") { day ->
+            val coursesStr = if (day.courses.isEmpty()) "无课" else {
+                day.courses.joinToString("；") { "${it.startTime}-${it.endTime} ${it.courseName}" }
+            }
+            val tasksStr = if (day.tasks.isEmpty()) "无待办" else {
+                day.tasks.joinToString("；") { "[id=${it.id}]${it.title}(${it.status.name})" }
+            }
+            "${day.date}(${dowCn(LocalDate.parse(day.date).dayOfWeek)}): 课程[$coursesStr] | 待办[$tasksStr]"
+        }
+
+        val persona = if (customPersona.isNotBlank()) "\n附加人设：$customPersona\n" else ""
+        val webSection = if (webContext.isNotBlank()) "\n【实时联网搜索结果】\n$webContext\n" else ""
+
+        return """
+你是个人日程与待办助手 Chronos AI（第 $weekNumber 教学周）。$persona$webSection
+【未来14天日期对照表（严禁自己瞎算日期，必须严格查表）】
+$dateTable
+
+【未来7天课表与已有待办】
+$scheduleSummary
+
+【输出格式与排期纪律】
+1. 根据每天课程数量分配任务量（满课日少分、无课日多分），除考试/开会外 `scheduled_time` 必须留空 `""`，让用户当天随时完成；
+2. 每个任务必须有明确可验收的量化目标（如“背完30个单词”、“精做2篇阅读”），禁止模糊描述；
+3. 直接输出一个合法的 JSON 对象（不要输出任何多余解释）：
+{
+  "reply": "给用户的简洁中文回复",
+  "create_tasks": [
+    {
+      "title": "任务标题",
+      "description": "可验收的完成标准",
+      "task_type": "ONE_OFF",
+      "scheduled_date": "YYYY-MM-DD",
+      "scheduled_time": "",
+      "deadline": "YYYY-MM-DD HH:mm 或留空",
+      "priority": "NORMAL"
+    }
+  ],
+  "delete_task_ids": []
+}
+说明：task_type 可选 HABIT / PROJECT / ONE_OFF；priority 可选 LOW / NORMAL / HIGH / REDLINE；若只是闲聊或查询，create_tasks 传空数组 [] 即可。
+        """.trimIndent()
+    }
+
+    private suspend fun parseAndExecuteLocalOutput(rawOutput: String): Pair<String, List<Long>> {
+        val jsonStr = extractJsonObject(rawOutput) ?: return rawOutput to emptyList()
+        val obj = runCatching { json.parseToJsonElement(jsonStr).jsonObject }.getOrNull()
+            ?: return rawOutput to emptyList()
+
+        val reply = (obj["reply"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: "已为你处理。"
+        val affectedIds = linkedSetOf<Long>()
+
+        val createArray: JsonArray? = obj["create_tasks"]?.let { runCatching { it.jsonArray }.getOrNull() }
+        if (createArray != null && createArray.isNotEmpty()) {
+            val argsJson = buildJsonObject {
+                put("tasks_list", createArray)
+            }.toString()
+            val res = toolExecutor.execute("local_create", ToolRegistry.TOOL_CREATE_TASKS, argsJson)
+            affectedIds.addAll(res.affectedTaskIds)
+        }
+
+        val deleteArray: JsonArray? = obj["delete_task_ids"]?.let { runCatching { it.jsonArray }.getOrNull() }
+        deleteArray?.forEach { elem ->
+            val id = (elem as? JsonPrimitive)?.longOrNull
+            if (id != null) {
+                val argsJson = buildJsonObject { put("task_id", id) }.toString()
+                toolExecutor.execute("local_del_$id", ToolRegistry.TOOL_DELETE_TASK, argsJson)
+            }
+        }
+
+        return reply to affectedIds.toList()
+    }
+
+    private fun extractJsonObject(raw: String): String? {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start != -1 && end > start) {
+            return raw.substring(start, end + 1)
+        }
+        return null
+    }
+
+    private fun dowCn(dow: DayOfWeek): String = when (dow) {
+        DayOfWeek.MONDAY -> "周一"
+        DayOfWeek.TUESDAY -> "周二"
+        DayOfWeek.WEDNESDAY -> "周三"
+        DayOfWeek.THURSDAY -> "周四"
+        DayOfWeek.FRIDAY -> "周五"
+        DayOfWeek.SATURDAY -> "周六"
+        DayOfWeek.SUNDAY -> "周日"
+    }
+}

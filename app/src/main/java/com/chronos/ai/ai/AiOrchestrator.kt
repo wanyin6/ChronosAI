@@ -251,7 +251,8 @@ class AiOrchestrator(
         userText: String,
         attachments: List<ChatAttachment> = emptyList(),
         mode: ChatMode = ChatMode.SCHEDULE,
-        preProcessedAttachments: Map<String, ProcessedAttachment> = emptyMap()
+        preProcessedAttachments: Map<String, ProcessedAttachment> = emptyMap(),
+        onLocalStage: (String) -> Unit = {}
     ): Result<ChatMessageEntity> {
         val isActivityCheck = mode == ChatMode.ACTIVITY_CHECK
         val rawTrimmed = userText.trim()
@@ -293,7 +294,8 @@ class AiOrchestrator(
             return localScheduleAgent.sendUserMessage(
                 userText = combinedForLocal,
                 mode = mode,
-                displayContent = displayContent
+                displayContent = displayContent,
+                allowQuickReply = attachments.isEmpty(), onStage = onLocalStage
             )
         }
         if (config.apiKey.isBlank()) {

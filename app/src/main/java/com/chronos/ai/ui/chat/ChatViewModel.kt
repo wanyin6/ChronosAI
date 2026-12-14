@@ -19,6 +19,8 @@ import com.chronos.ai.data.local.entity.TaskEntity
 import com.chronos.ai.data.remote.OpenAiClientFactory
 import com.chronos.ai.data.repository.ScheduleRepository
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -346,7 +348,8 @@ class ChatViewModel(
         lastSentAttachments = attachments
         lastSentPreProcessed = preProcessed
         lastSentMode = mode
-        currentSendJob = viewModelScope.launch {
+        val request = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val owner = coroutineContext.job
             isSendingFlow.value = true
             statusHintFlow.value = when {
                 mode == ChatMode.ACTIVITY_CHECK && attachments.isNotEmpty() ->
@@ -363,14 +366,23 @@ class ChatViewModel(
                     userText = text,
                     attachments = attachments,
                     mode = mode,
-                    preProcessedAttachments = preProcessed
+                    preProcessedAttachments = preProcessed,
+                    onLocalStage = { stage ->
+                        viewModelScope.launch {
+                            if (currentSendJob === owner && owner.isActive) statusHintFlow.value = stage
+                        }
+                    }
                 )
             } finally {
-                isSendingFlow.value = false
-                statusHintFlow.value = null
-                currentSendJob = null
+                if (currentSendJob === owner) {
+                    isSendingFlow.value = false
+                    statusHintFlow.value = null
+                    currentSendJob = null
+                }
             }
         }
+        currentSendJob = request
+        request.start()
     }
 
     fun toggleTaskDone(taskId: Long) {

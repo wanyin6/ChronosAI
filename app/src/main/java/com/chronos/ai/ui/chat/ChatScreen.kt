@@ -393,7 +393,7 @@ fun ChatScreen(
                         }
                     }
 
-                    if (uiState.isSending) {
+                    if (uiState.isSending && !uiState.local) {
                         item(key = "loading_indicator") {
                             Row(
                                 modifier = Modifier.padding(vertical = 4.dp),
@@ -415,6 +415,9 @@ fun ChatScreen(
                 }
             }
 
+            if (uiState.isSending && uiState.local) {
+                LocalWaitBar(uiState.statusHint) { viewModel.cancelCurrentGeneration() }
+            }
             // 底部输入区（支持外部分享快捷栏 + 多行长文本粘贴 + 图片/文件上传）
             Surface(
                 tonalElevation = 3.dp,
@@ -1316,4 +1319,28 @@ private fun resolveAttachment(context: Context, uri: Uri, forceImage: Boolean): 
         mimeType = mime,
         isImage = isImg
     )
+}
+
+@Composable
+private fun LocalWaitBar(stage: String?, stop: () -> Unit) {
+    var elapsed by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        val start = android.os.SystemClock.elapsedRealtime()
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            elapsed = (android.os.SystemClock.elapsedRealtime() - start) / 1000
+        }
+    }
+    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Row(Modifier.padding(start=14.dp,end=6.dp,top=6.dp,bottom=6.dp),verticalAlignment=Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text((stage ?: "准备中") + " · " + elapsed + " 秒",style=MaterialTheme.typography.labelLarge)
+                if (elapsed >= 12L) Text("无需重新打开应用。停止等待后，迟到的推理结果会被忽略。",style=MaterialTheme.typography.bodySmall)
+            }
+            TextButton(onClick=stop) { Text("停止等待") }
+        }
+    }
 }

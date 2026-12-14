@@ -3,10 +3,6 @@ package com.chronos.ai.ai.local
 import dev.ffmpegkit.llama.Llama
 import dev.ffmpegkit.llama.LlamaConfig
 import dev.ffmpegkit.llama.LlamaModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -15,7 +11,7 @@ import java.io.File
  */
 class LocalLlmEngine {
 
-    private val mutex = Mutex()
+    private val gate = InferenceGate()
     private var loadedModel: LlamaModel? = null
     private var loadedModelPath: String? = null
 
@@ -23,47 +19,45 @@ class LocalLlmEngine {
         modelFile: File,
         systemPrompt: String,
         userPrompt: String,
-        maxTokens: Int = 768
-    ): Result<String> = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            runCatching {
-                if (!modelFile.exists()) {
-                    throw IllegalStateException("本地模型文件不存在：${modelFile.name}")
-                }
-                val targetPath = modelFile.absolutePath
-                if (loadedModel == null || loadedModelPath != targetPath) {
-                    loadedModel?.let { runCatching { Llama.releaseModel(it) } }
-                    loadedModel = null
-                    loadedModelPath = null
-
-                    val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-                    val config = LlamaConfig(
-                        contextSize = 4096,
-                        threads = threads,
-                        gpuLayers = 0,
-                        temperature = 0.2f
-                    )
-                    loadedModel = Llama.loadModel(modelPath = targetPath, config = config)
-                    loadedModelPath = targetPath
-                }
-
-                val model = loadedModel ?: throw IllegalStateException("模型加载失败")
-                val result = Llama.complete(
-                    model = model,
-                    prompt = userPrompt,
-                    systemPrompt = systemPrompt,
-                    maxTokens = maxTokens
-                )
-                result.text.trim()
-            }
+        maxTokens: Int = 768,
+        onStage: (String) -> Unit = {}
+    ): Result<String> = gate.run { stillWanted ->
+        if (!modelFile.exists()) {
+            throw IllegalStateException("本地模型文件不存在：${modelFile.name}")
         }
-    }
-
-    suspend fun release() = withContext(Dispatchers.IO) {
-        mutex.withLock {
+        val targetPath = modelFile.absolutePath
+        if (loadedModel == null || loadedModelPath != targetPath) {
             loadedModel?.let { runCatching { Llama.releaseModel(it) } }
             loadedModel = null
             loadedModelPath = null
+
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+            val config = LlamaConfig(
+                contextSize = 4096,
+                threads = threads,
+                gpuLayers = 0,
+                temperature = 0.2f
+            )
+            onStage("正在加载模型，首次启动可能较慢")
+            loadedModel = Llama.loadModel(modelPath = targetPath, config = config)
+            loadedModelPath = targetPath
         }
+
+        val model = loadedModel ?: throw IllegalStateException("模型加载失败")
+        check(stillWanted()) { "已停止等待" }
+        onStage("本机正在推理，完成后显示回复")
+        val result = Llama.complete(
+            model = model,
+            prompt = userPrompt,
+            systemPrompt = systemPrompt,
+            maxTokens = maxTokens
+        )
+        result.text.trim()
+    }
+
+    suspend fun release() = gate.exclusive {
+        loadedModel?.let { runCatching { Llama.releaseModel(it) } }
+        loadedModel = null
+        loadedModelPath = null
     }
 }

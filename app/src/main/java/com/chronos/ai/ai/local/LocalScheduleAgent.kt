@@ -12,6 +12,8 @@ import com.chronos.ai.data.local.entity.ChatMessageEntity
 import com.chronos.ai.data.local.entity.TaskStatus
 import com.chronos.ai.data.remote.OpenAiClientFactory
 import com.chronos.ai.data.repository.ScheduleRepository
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -46,7 +48,9 @@ class LocalScheduleAgent(
     suspend fun sendUserMessage(
         userText: String,
         mode: ChatMode = ChatMode.SCHEDULE,
-        displayContent: String? = null
+        displayContent: String? = null,
+        allowQuickReply: Boolean = true,
+        onStage: (String) -> Unit = {}
     ): Result<ChatMessageEntity> {
         val trimmed = userText.trim()
         if (trimmed.isBlank()) {
@@ -54,6 +58,17 @@ class LocalScheduleAgent(
         }
         val shownUserText = displayContent?.takeIf { it.isNotBlank() } ?: trimmed
 
+        val quick = if (mode == ChatMode.SCHEDULE && allowQuickReply) quickQuery(trimmed) else null
+        if (quick != null) {
+            val day = if (quick == QuickQuery.TODAY || quick == QuickQuery.TOMORROW) {
+                val date = LocalDate.now().plusDays(if (quick == QuickQuery.TOMORROW) 1L else 0L).toString()
+                scheduleRepository.getScheduleAndTasksInRange(date,date).single()
+            } else null
+            val reply = ChatMessageEntity(role="assistant", content=quick.reply(day))
+            chatMessageDao.insert(ChatMessageEntity(role="user",content=shownUserText))
+            return Result.success(reply.copy(id=chatMessageDao.insert(reply)))
+        }
+        onStage("检查本地模型")
         val config = appPreferences.getConfig()
         val modelId = config.selectedLocalModelId
         if (!localModelManager.isModelDownloaded(modelId)) {
@@ -70,10 +85,12 @@ class LocalScheduleAgent(
 
         val today = LocalDate.now()
         val weekNumber = scheduleRepository.calculateTeachingWeek(today, config.semesterStartDate)
+        onStage("读取课表和待办")
         val systemPrompt = if (mode == ChatMode.ACTIVITY_CHECK) {
             buildLocalActivityCheckPrompt(today, weekNumber)
         } else {
             val webContext = if (config.webSearchEnabled && webSearchClient != null && shouldSearchWeb(trimmed)) {
+                onStage("正在联网检索")
                 val items = webSearchClient.search(trimmed, limit = 4).getOrNull().orEmpty()
                 if (items.isNotEmpty()) {
                     items.joinToString("\n") { "- ${it.title}：${it.snippet}" }
@@ -85,6 +102,7 @@ class LocalScheduleAgent(
         val modelFile = localModelManager.getModelFile(modelId)
         val generated = localLlmEngine.generate(
             modelFile = modelFile,
+            onStage = onStage,
             systemPrompt = systemPrompt + history,
             userPrompt = if (modelId == "qwen3-1.7b") "$trimmed\n/no_think" else trimmed,
             maxTokens = if (mode == ChatMode.ACTIVITY_CHECK) 512 else 768
@@ -98,7 +116,14 @@ class LocalScheduleAgent(
         }
 
         // 活动评估模式：严格只读，直接返回模型判断文本，绝不落库
+        currentCoroutineContext().ensureActive()
         val rawOutput = generated.substringAfterLast("</think>").trim()
+        if (rawOutput.isBlank() || (generated.trimStart().startsWith("<think>") && "</think>" !in generated)) {
+            val msg = "本地模型推理失败：没有生成有效回复，请简化问题或更换轻量模型。"
+            chatMessageDao.insert(ChatMessageEntity(role="assistant",content=msg))
+            return Result.failure(IllegalStateException(msg))
+        }
+        onStage("整理结果")
         if (mode == ChatMode.ACTIVITY_CHECK) {
             val finalMsg = ChatMessageEntity(
                 role = "assistant",

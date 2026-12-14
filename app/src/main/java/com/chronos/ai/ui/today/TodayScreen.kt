@@ -55,6 +55,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -95,7 +97,7 @@ import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TodayScreen(viewModel: TodayViewModel) {
+fun TodayScreen(viewModel: TodayViewModel, onPlan: () -> Unit) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showAddDialog by remember { mutableStateOf(false) }
     var showDdlDialog by remember { mutableStateOf(false) }
@@ -144,7 +146,7 @@ fun TodayScreen(viewModel: TodayViewModel) {
                     }
                     Column {
                         Text(
-                            text = if (isToday) "今日日程 · $dow" else "${uiState.selectedDate} · $dow",
+                            text = if (isToday) "今天 · $dow" else "${uiState.selectedDate.monthValue}/${uiState.selectedDate.dayOfMonth} $dow",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -177,7 +179,7 @@ fun TodayScreen(viewModel: TodayViewModel) {
                     ) {
                         val ddlCount = uiState.upcomingDdlTasks.size
                         Text(
-                            text = if (ddlCount > 0) "DDL($ddlCount)" else "DDL",
+                            text = if (ddlCount > 0) "截止($ddlCount)" else "截止",
                             color = if (ddlCount > 0) RedlineColor else MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -224,7 +226,14 @@ fun TodayScreen(viewModel: TodayViewModel) {
                     )
                 }
         ) {
-            // 顶部待办完成进度卡片
+            androidx.compose.material3.FilledTonalButton(
+                onClick = onPlan, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Text("＋  制定目标计划", fontWeight = FontWeight.Bold)
+                Spacer(Modifier.weight(1f))
+                Text("按空闲时间分配  →", style = MaterialTheme.typography.labelMedium)
+            }
             TodayProgressHeader(
                 completed = uiState.completedTasks,
                 total = uiState.totalTasks,
@@ -250,13 +259,13 @@ fun TodayScreen(viewModel: TodayViewModel) {
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "这一天暂无课程与待办",
+                        text = if (hideCompleted && uiState.completedTasks > 0) "待办已完成，享受空闲时间吧" else "这一天还没有安排",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "去「对话」页直接告诉 AI 你想安排什么，或点右下角手动添加。",
+                        text = "点右下角 ＋ 记一件小事，或用「制定目标计划」把备考、阅读和工作分到每天。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -324,8 +333,8 @@ fun TodayScreen(viewModel: TodayViewModel) {
     if (showAddDialog) {
         QuickAddTaskDialog(
             onDismiss = { showAddDialog = false },
-            onConfirm = { title, time, type ->
-                viewModel.quickAddTask(title, time, type)
+            onConfirm = { title, time, type, priority, duration ->
+                viewModel.quickAddTask(title, time, type, priority, duration)
                 showAddDialog = false
             }
         )
@@ -335,8 +344,8 @@ fun TodayScreen(viewModel: TodayViewModel) {
         EditTaskDialog(
             task = target,
             onDismiss = { editTargetTask = null },
-            onSave = { title, desc, date, time ->
-                viewModel.updateTaskDetails(target.id, title, desc, date, time)
+            onSave = { title, desc, date, time, priority, duration ->
+                viewModel.updateTaskDetails(target.id, title, desc, date, time, priority, duration)
                 editTargetTask = null
             }
         )
@@ -444,7 +453,7 @@ private fun TodayProgressHeader(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "待办完成进度",
+                    text = if (total == 0) "每日进度" else "还有 ${total - completed} 项",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -681,6 +690,12 @@ private fun TaskTimelineCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    TagBadge(task.priority.label(), when (task.priority) {
+                        TaskPriority.REDLINE -> RedlineColor
+                        TaskPriority.HIGH -> AmberHigh
+                        else -> MaterialTheme.colorScheme.secondary
+                    })
+                    task.durationMinutes?.let { TagBadge("$it 分钟", MaterialTheme.colorScheme.secondary) }
                     TagBadge(
                         text = when (task.taskType) {
                             TaskType.HABIT -> "打卡"
@@ -809,17 +824,19 @@ private fun formatDdlCountdown(deadlineMillis: Long): String {
 @Composable
 private fun QuickAddTaskDialog(
     onDismiss: () -> Unit,
-    onConfirm: (String, String?, TaskType) -> Unit
+    onConfirm: (String, String?, TaskType, TaskPriority, Int?) -> Unit
 ) {
     var title by remember { mutableStateOf("") }
     var time by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf(TaskType.ONE_OFF) }
 
+    var priority by remember { mutableStateOf(TaskPriority.NORMAL) }
+    var duration by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("快速添加待办") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -847,12 +864,14 @@ private fun QuickAddTaskDialog(
                         )
                     }
                 }
+                PriorityChooser(priority) { priority = it }
+                OutlinedTextField(duration, { duration = it }, label = { Text("预计分钟数（留空按 30 分钟排期）") }, singleLine = true)
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(title, time, selectedType) },
-                enabled = title.isNotBlank()
+                onClick = { onConfirm(title, time, selectedType, priority, duration.toIntOrNull()) },
+                enabled = title.isNotBlank() && (duration.isBlank() || (duration.toIntOrNull() ?: 0) in 1..1440) && (time.isBlank() || runCatching { java.time.LocalTime.parse(time) }.isSuccess)
             ) {
                 Text("添加")
             }
@@ -867,18 +886,20 @@ private fun QuickAddTaskDialog(
 private fun EditTaskDialog(
     task: TaskEntity,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String?) -> Unit
+    onSave: (String, String, String, String?, TaskPriority, Int?) -> Unit
 ) {
     var title by remember(task.id) { mutableStateOf(task.title) }
     var description by remember(task.id) { mutableStateOf(task.description) }
     var date by remember(task.id) { mutableStateOf(task.scheduledDate) }
     var time by remember(task.id) { mutableStateOf(task.scheduledTime.orEmpty()) }
 
+    var priority by remember { mutableStateOf(task.priority) }
+    var duration by remember { mutableStateOf(task.durationMinutes?.toString().orEmpty()) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("编辑待办") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -910,12 +931,14 @@ private fun EditTaskDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                PriorityChooser(priority) { priority = it }
+                OutlinedTextField(duration, { duration = it }, label = { Text("预计分钟数（留空按 30 分钟排期）") }, singleLine = true)
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(title, description, date, time.takeIf { it.isNotBlank() }) },
-                enabled = title.isNotBlank()
+                onClick = { onSave(title, description, date, time.takeIf { it.isNotBlank() }, priority, duration.toIntOrNull()) },
+                enabled = title.isNotBlank() && (duration.isBlank() || (duration.toIntOrNull() ?: 0) in 1..1440) && (time.isBlank() || runCatching { java.time.LocalTime.parse(time) }.isSuccess)
             ) {
                 Text("保存")
             }

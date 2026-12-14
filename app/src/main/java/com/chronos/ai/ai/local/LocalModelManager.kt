@@ -46,15 +46,23 @@ class LocalModelManager(private val context: Context) {
         val AVAILABLE_MODELS: List<LocalModelSpec> = listOf(
             LocalModelSpec(
                 id = "qwen2.5-1.5b",
-                displayName = "Qwen2.5-1.5B 轻量极速版",
+                displayName = "轻量 · Qwen2.5 1.5B",
                 sizeLabel = "约 1.05 GB",
                 description = "省内存、响应快，适合日常提醒与中等长度通知拆解（推荐 6GB+ 内存手机）",
                 fileName = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
                 downloadUrl = "https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/qwen2.5-1.5b-instruct-q4_k_m.gguf"
             ),
             LocalModelSpec(
+                id = "qwen3-1.7b",
+                displayName = "试用 · Qwen3 1.7B",
+                sizeLabel = "约 1.8 GB",
+                description = "高精度量化 Q8，关闭深度思考以缩短等待。建议 8 GB 以上内存，兼容性待实机验证。",
+                fileName = "Qwen3-1.7B-Q8_0.gguf",
+                downloadUrl = "https://modelscope.cn/models/Qwen/Qwen3-1.7B-GGUF/resolve/master/Qwen3-1.7B-Q8_0.gguf"
+            ),
+            LocalModelSpec(
                 id = "qwen2.5-3b",
-                displayName = "Qwen2.5-3B 均衡主力版",
+                displayName = "进阶 · Qwen2.5 3B",
                 sizeLabel = "约 1.93 GB",
                 description = "中文理解与复杂排期更强，适合 8GB+ 内存手机",
                 fileName = "qwen2.5-3b-instruct-q4_k_m.gguf",

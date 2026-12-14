@@ -4,6 +4,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Today
@@ -47,13 +52,17 @@ sealed class ChronosTab(
 ) {
     data object Chat : ChronosTab("chat", "对话", Icons.AutoMirrored.Filled.Chat)
     data object Today : ChronosTab("today", "今日", Icons.Default.Today)
-    data object ScheduleSettings : ChronosTab("schedule_settings", "课表与设置", Icons.Default.DateRange)
+    data object ScheduleSettings : ChronosTab("schedule_settings", "课表", Icons.Default.DateRange)
+    data object Settings : ChronosTab("settings", "设置", Icons.Default.Settings)
 }
 
 @Composable
-fun ChronosMainScreen(container: AppContainer) {
+fun ChronosMainScreen(container: AppContainer, requestNotifications: () -> Unit) {
+    val ctx = LocalContext.current
+    val intro = remember { ctx.getSharedPreferences("welcome", 0) }
+    var welcome by rememberSaveable { mutableStateOf(!intro.getBoolean("seen", false)) }
     val navController = rememberNavController()
-    val tabs = listOf(ChronosTab.Chat, ChronosTab.Today, ChronosTab.ScheduleSettings)
+    val tabs = listOf(ChronosTab.Today, ChronosTab.Chat, ChronosTab.ScheduleSettings, ChronosTab.Settings)
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     val showBottomBar = currentRoute != ROUTE_COURSE_IMPORT
@@ -69,6 +78,8 @@ fun ChronosMainScreen(container: AppContainer) {
         lastCompletionTokens = cloudUsage.lastRequestCompletionTokens,
         lastTurnTimestamp = cloudUsage.lastTurnTimestamp
     )
+    var plan by rememberSaveable { mutableStateOf(false) }
+    if (plan) com.chronos.ai.ui.today.GoalDialog(container) { plan = false }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(appConfig.apiBaseUrl, appConfig.apiKey, appConfig.useLocalModel) {
@@ -87,12 +98,20 @@ fun ChronosMainScreen(container: AppContainer) {
         }
     }
 
-    LaunchedEffect(incomingShare) {
-        if (incomingShare != null && currentRoute != ChronosTab.Chat.route) {
+    LaunchedEffect(incomingShare, currentRoute == null) {
+        if (incomingShare != null && currentRoute != null && currentRoute != ChronosTab.Chat.route) {
+            welcome = false
             navigateToTab(ChronosTab.Chat)
         }
     }
 
+    if (welcome && incomingShare == null && currentRoute != null) {
+        WelcomeScreen(container, requestNotifications) { target ->
+            if (target != null) navigateToTab(target)
+            intro.edit().putBoolean("seen", true).apply()
+            welcome = false
+        }
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             bottomBar = {
@@ -112,7 +131,7 @@ fun ChronosMainScreen(container: AppContainer) {
         ) { innerPadding ->
             NavHost(
                 navController = navController,
-                startDestination = ChronosTab.Chat.route,
+                startDestination = ChronosTab.Today.route,
                 modifier = Modifier.padding(innerPadding)
             ) {
                 composable(ChronosTab.Chat.route) {
@@ -126,6 +145,8 @@ fun ChronosMainScreen(container: AppContainer) {
                         )
                     )
                     ChatScreen(
+                        onPlan = { plan = true },
+                        onSetup = { navigateToTab(ChronosTab.Settings) },
                         viewModel = vm,
                         incomingShare = incomingShare,
                         onConsumeIncomingShare = { container.consumeIncomingShare(it) },
@@ -139,9 +160,10 @@ fun ChronosMainScreen(container: AppContainer) {
                             scheduleRepository = container.scheduleRepository
                         )
                     )
-                    TodayScreen(viewModel = vm)
+                    TodayScreen(viewModel = vm, onPlan = { plan = true })
                 }
-                composable(ChronosTab.ScheduleSettings.route) {
+                listOf(ChronosTab.ScheduleSettings, ChronosTab.Settings).forEach { destination ->
+                composable(destination.route) {
                     val ctx = LocalContext.current.applicationContext
                     val vm: ScheduleSettingsViewModel = viewModel(
                         factory = ScheduleSettingsViewModel.Factory(
@@ -160,9 +182,13 @@ fun ChronosMainScreen(container: AppContainer) {
                         )
                     )
                     ScheduleSettingsScreen(
+                        settingsOnly = destination == ChronosTab.Settings,
+                        showWelcome = { welcome = true },
+                        requestNotifications = requestNotifications,
                         viewModel = vm,
                         onOpenCourseImport = { navController.navigate(ROUTE_COURSE_IMPORT) }
                     )
+                }
                 }
                 composable(ROUTE_COURSE_IMPORT) {
                     val config by container.appPreferences.configFlow.collectAsStateWithLifecycle(initialValue = AppConfig())

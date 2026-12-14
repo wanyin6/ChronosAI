@@ -64,6 +64,7 @@ data class ChatUiState(
     val attachmentPreviews: Map<String, AttachmentPreviewState> = emptyMap(),
     val webSearchEnabled: Boolean = true,
     val chatMode: ChatMode = ChatMode.SCHEDULE,
+    val local: Boolean = true,
     val contextUsage: ContextUsageInfo = ContextUsageInfo(),
     val isHandingOff: Boolean = false
 )
@@ -195,6 +196,7 @@ class ChatViewModel(
             attachmentPreviews = attachmentPreviews,
             webSearchEnabled = config.webSearchEnabled,
             chatMode = chatMode,
+            local = config.useLocalModel,
             contextUsage = contextUsage,
             isHandingOff = isHandingOff
         )

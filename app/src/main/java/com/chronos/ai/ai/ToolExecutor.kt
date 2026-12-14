@@ -215,7 +215,7 @@ class ToolExecutor(
             scheduledTime = if (fields.containsKey("scheduled_time")) fields.str("scheduled_time") else existing.scheduledTime,
             deadline = if (fields.containsKey("deadline")) parseFlexibleTimestamp(fields["deadline"]) else existing.deadline,
             status = fields.str("status")?.let { parseTaskStatus(it) } ?: existing.status,
-            priority = fields.str("priority")?.let { parsePriority(it) } ?: existing.priority,
+            priority = if (existing.priorityLocked) existing.priority else fields.str("priority")?.let { parsePriority(it) } ?: existing.priority,
             projectGroup = if (fields.containsKey("project_group")) fields.str("project_group") else existing.projectGroup
         )
 

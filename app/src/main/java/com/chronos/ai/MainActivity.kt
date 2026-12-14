@@ -30,7 +30,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        requestNotificationPermissionIfNeeded()
 
         val container = (application as ChronosApp).container
         com.chronos.ai.system.alarm.AlarmGuard.start(this)
@@ -44,7 +43,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             ChronosTheme {
-                ChronosMainScreen(container = container)
+                ChronosMainScreen(container = container, requestNotifications = ::requestNotificationPermissionIfNeeded)
             }
         }
     }

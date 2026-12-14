@@ -56,7 +56,7 @@ class ChronosTypeConverters {
         TaskEntity::class,
         ChatMessageEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(ChronosTypeConverters::class)
@@ -75,6 +75,12 @@ abstract class ChronosDatabase : RoomDatabase() {
                 ChronosDatabase::class.java,
                 DB_NAME
             )
+                .addMigrations(object : androidx.room.migration.Migration(1, 2) {
+                    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL("ALTER TABLE tasks ADD COLUMN durationMinutes INTEGER")
+                        db.execSQL("ALTER TABLE tasks ADD COLUMN priorityLocked INTEGER NOT NULL DEFAULT 0")
+                    }
+                })
                 .build()
         }
     }

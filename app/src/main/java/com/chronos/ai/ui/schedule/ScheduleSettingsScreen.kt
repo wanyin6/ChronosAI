@@ -95,10 +95,13 @@ import java.time.temporal.ChronoUnit
 @Composable
 fun ScheduleSettingsScreen(
     viewModel: ScheduleSettingsViewModel,
+    settingsOnly: Boolean,
+    showWelcome: () -> Unit,
+    requestNotifications: () -> Unit,
     onOpenCourseImport: (() -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+
     var showAddCourseDialog by remember { mutableStateOf(false) }
     var showSchoolAccountDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -125,7 +128,13 @@ fun ScheduleSettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("课表与设置", fontWeight = FontWeight.Bold) }
+                title = { Text(if (settingsOnly) "设置" else "我的课表", fontWeight = FontWeight.Bold) },
+                actions = {
+                    if (settingsOnly) {
+                        TextButton(onClick = requestNotifications) { Text("通知权限") }
+                        TextButton(onClick = showWelcome) { Text("使用指南") }
+                    }
+                }
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -135,20 +144,7 @@ fun ScheduleSettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            TabRow(selectedTabIndex = selectedTab) {
-                Tab(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    text = { Text("周课表 (${uiState.courses.size})") }
-                )
-                Tab(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    text = { Text("模型与系统设置") }
-                )
-            }
-
-            if (selectedTab == 0) {
+            if (!settingsOnly) {
                 WeeklyCoursesTab(
                     courses = uiState.courses,
                     semesterStartDate = uiState.config.semesterStartDate,
@@ -790,24 +786,24 @@ private fun SettingsTab(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("AI 推理引擎模式", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("选择 AI 助手", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilterChip(
                         selected = !uiState.config.useLocalModel,
                         onClick = { onSetUseLocalModel(false) },
-                        label = { Text("云端 API (BYOK)") }
+                        label = { Text("云端服务") }
                     )
                     FilterChip(
                         selected = uiState.config.useLocalModel,
                         onClick = { onSetUseLocalModel(true) },
-                        label = { Text("本地离线 AI (免费)") }
+                        label = { Text("手机本地") }
                     )
                 }
                 Text(
                     text = if (uiState.config.useLocalModel) {
-                        "当前使用端侧离线模型（无需 API Key，断网可用，自动注入 14 天日期表与课表）。"
+                        "在下方下载并选用一个模型。无需密钥，每次请说清任务和日期。开启联网搜索时可能向外部服务发送查询。"
                     } else {
-                        "当前使用云端 OpenAI 兼容 API（完整多轮 Tool Calling）。"
+                        "填写服务商提供的接口地址、API 密钥和模型名称。对话和相关日程将发送给该服务商，可能产生费用。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -842,7 +838,7 @@ private fun SettingsTab(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("端侧离线模型管理（魔搭高速源）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("本地模型 · 建议使用 Wi-Fi 下载", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     val dlState = uiState.downloadState
                     dlState.errorMessage?.let { err ->
                         Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -873,7 +869,7 @@ private fun SettingsTab(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(spec.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text(spec.displayName, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                     Text(spec.sizeLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 }
                                 Text(spec.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

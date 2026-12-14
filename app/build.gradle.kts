@@ -12,6 +12,7 @@ android {
 
     defaultConfig {
         applicationId = "com.chronos.ai"
+        manifestPlaceholders["chronosName"] = "@string/app_name"
         minSdk = 26
         targetSdk = 35
         versionCode = 17
@@ -21,6 +22,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("chronosPreview").isPresent) {
+                applicationIdSuffix = ".preview"
+                manifestPlaceholders["chronosName"] = "Chronos 体验版"
+                versionNameSuffix = "-local-preview"
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

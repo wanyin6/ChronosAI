@@ -8,22 +8,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 // 品牌主色：深邃靛蓝 + 学术青绿 + 红线警示红
-val IndigoPrimary = Color(0xFF3F51B5)
-val IndigoLight = Color(0xFF7986CB)
-val IndigoContainer = Color(0xFFE8EAF6)
-val TealSecondary = Color(0xFF00897B)
-val TealContainer = Color(0xFFE0F2F1)
+val IndigoPrimary = Color(0xFF5545BC)
+val IndigoLight = Color(0xFFC6BCFF)
+val IndigoContainer = Color(0xFFEBE6FF)
+val TealSecondary = Color(0xFF006B60)
+val TealContainer = Color(0xFFCBF4E8)
 val RedlineColor = Color(0xFFD32F2F)
 val RedlineContainer = Color(0xFFFFEBEE)
 val AmberHigh = Color(0xFFF57C00)
 val CourseCardBgLight = Color(0xFFEFF4FF)
-val CourseCardBgDark = Color(0xFF1E293B)
+val CourseCardBgDark = Color(0xFF232337)
 
 private val LightColorScheme = lightColorScheme(
     primary = IndigoPrimary,
     onPrimary = Color.White,
     primaryContainer = IndigoContainer,
-    onPrimaryContainer = Color(0xFF1A237E),
+    onPrimaryContainer = Color(0xFF2C2168),
     secondary = TealSecondary,
     onSecondary = Color.White,
     secondaryContainer = TealContainer,
@@ -31,15 +31,18 @@ private val LightColorScheme = lightColorScheme(
     error = RedlineColor,
     errorContainer = RedlineContainer,
     onErrorContainer = Color(0xFFB71C1C),
-    background = Color(0xFFF8F9FC),
+    background = Color(0xFFF8F8FC),
     surface = Color.White,
-    surfaceVariant = Color(0xFFEEF1F7)
+    surfaceContainer = Color(0xFFF0EFF8),
+    surfaceContainerHighest = Color(0xFFEFEFF8),
+    onSurfaceVariant = Color(0xFF555368),
+    surfaceVariant = Color(0xFFEDECF4)
 )
 
 private val DarkColorScheme = darkColorScheme(
     primary = IndigoLight,
     onPrimary = Color(0xFF0D1333),
-    primaryContainer = Color(0xFF283593),
+    primaryContainer = Color(0xFF413582),
     onPrimaryContainer = IndigoContainer,
     secondary = Color(0xFF4DB6AC),
     onSecondary = Color(0xFF00251A),
@@ -48,9 +51,9 @@ private val DarkColorScheme = darkColorScheme(
     error = Color(0xFFEF5350),
     errorContainer = Color(0xFF5F1414),
     onErrorContainer = RedlineContainer,
-    background = Color(0xFF0F172A),
+    background = Color(0xFF13131E),
     surface = Color(0xFF1E293B),
-    surfaceVariant = Color(0xFF263348)
+    surfaceVariant = Color(0xFF333346)
 )
 
 @Composable

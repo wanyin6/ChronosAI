@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -107,6 +108,8 @@ import java.time.format.DateTimeFormatter
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
+    onPlan: () -> Unit,
+    onSetup: () -> Unit,
     viewModel: ChatViewModel,
     incomingShare: SharedIncomingPayload? = null,
     onConsumeIncomingShare: (Long) -> Unit = {},
@@ -269,8 +272,9 @@ fun ChatScreen(
                 }
             }
             HorizontalDivider(thickness = 0.5.dp)
-            // 上下文占用与手动会话交接条
-            Row(
+            if (uiState.local) {
+                TextButton(onClick = onSetup, modifier = Modifier.fillMaxWidth()) { Text("本地助手  ·  模型与下载设置") }
+            } else Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
@@ -316,6 +320,7 @@ fun ChatScreen(
 
             if (uiState.messages.isEmpty()) {
                 EmptyChatGuide(
+                    onPlan = onPlan, onSetup = onSetup,
                     mode = uiState.chatMode,
                     modifier = Modifier.weight(1f),
                     onQuickPrompt = { prompt ->
@@ -695,6 +700,8 @@ fun ChatScreen(
 
 @Composable
 private fun EmptyChatGuide(
+    onPlan: () -> Unit,
+    onSetup: () -> Unit,
     mode: ChatMode,
     modifier: Modifier = Modifier,
     onQuickPrompt: (String) -> Unit
@@ -703,7 +710,7 @@ private fun EmptyChatGuide(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(24.dp),
+            .verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -718,7 +725,7 @@ private fun EmptyChatGuide(
             text = if (isActivityMode) {
                 "发活动通知，AI 帮你判断是否冲突"
             } else {
-                "无脑投喂，AI 自动避开课表帮你排期"
+                "今天想安排什么？"
             },
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold
@@ -728,13 +735,15 @@ private fun EmptyChatGuide(
             text = if (isActivityMode) {
                 "粘贴群活动通知或截图，AI 会核对你的课表和固定时间日程（全天弹性待办不冲突），只给结论不加任务。"
             } else {
-                "发一段杂乱的通知或学习计划，AI 会查询本地课表、拆解待办、落库并自动给 DDL 挂上系统强闹钟。"
+                "粘贴会议通知，或写下要做的事。只想拆分一个长期目标？无需下载模型就能开始。"
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.height(20.dp))
 
+        androidx.compose.material3.FilledTonalButton(onClick = onPlan) { Text("制定目标计划") }
+        TextButton(onClick = onSetup) { Text("配置 AI 助手") }
         val samples = if (isActivityMode) {
             listOf(
                 "下周一14:30在报告厅有创新创业讲座，帮我看看能不能参加",
@@ -744,7 +753,7 @@ private fun EmptyChatGuide(
         } else {
             listOf(
                 "下周五晚上10点前要交软件工程实验报告，帮我避开课表拆成3天完成",
-                "这周每天帮我安排背30个考研英语单词（日常打卡）",
+                "明天下午四点提醒我去取快递",
                 "看看我明后天有什么课和待办，顺便把明天下午的实验课前15分钟定个闹钟"
             )
         }

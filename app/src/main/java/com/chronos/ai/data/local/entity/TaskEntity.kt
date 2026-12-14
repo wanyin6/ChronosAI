@@ -59,5 +59,8 @@ data class TaskEntity(
     val isStrongAlarm: Boolean = false,  // 是否触发全屏锁屏强提醒闹钟
     val projectGroup: String? = null,    // 所属大项目名称/标识，便于 AI 联合重排
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val durationMinutes: Int? = null,
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val priorityLocked: Boolean = false
 )

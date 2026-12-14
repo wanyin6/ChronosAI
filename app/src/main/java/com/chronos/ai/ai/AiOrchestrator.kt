@@ -297,7 +297,7 @@ class AiOrchestrator(
             )
         }
         if (config.apiKey.isBlank()) {
-            val errMsg = "尚未配置 API Key，请先前往「课表与设置 → 模型与系统设置」完成 BYOK 模型配置，或切换为「本地离线 AI」模式。"
+            val errMsg = "尚未配置 API Key，请先前往「设置」完成 BYOK 模型配置，或切换为「本地离线 AI」模式。"
             chatMessageDao.insert(ChatMessageEntity(role = "user", content = displayContent))
             chatMessageDao.insert(ChatMessageEntity(role = "assistant", content = errMsg))
             return Result.failure(IllegalStateException(errMsg))
@@ -584,6 +584,7 @@ class AiOrchestrator(
      */
     suspend fun parseCoursesFromRawText(rawContent: String): Result<List<CourseEntity>> {
         val config = appPreferences.getConfig()
+        if (config.useLocalModel) return Result.failure(IllegalStateException("本地模式已关闭云端请求"))
         if (config.apiKey.isBlank()) {
             return Result.failure(IllegalStateException("请先在设置中配置 BYOK 模型 API Key"))
         }
@@ -611,6 +612,7 @@ class AiOrchestrator(
      */
     suspend fun requestRawJsonCompletion(systemPrompt: String, userPrompt: String): Result<String> {
         val config = appPreferences.getConfig()
+        if (config.useLocalModel) return Result.failure(IllegalStateException("本地模式已关闭云端请求"))
         if (config.apiKey.isBlank()) {
             return Result.failure(IllegalStateException("未配置 API Key"))
         }

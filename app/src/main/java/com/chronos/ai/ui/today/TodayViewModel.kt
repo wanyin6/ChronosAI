@@ -221,7 +221,7 @@ class TodayViewModel(
         title: String,
         description: String,
         scheduledDate: String,
-        scheduledTime: String?
+        scheduledTime: String?, priority: TaskPriority, duration: Int?
     ) {
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank()) return
@@ -233,6 +233,7 @@ class TodayViewModel(
             scheduleRepository.updateTask(
                 existing.copy(
                     title = cleanTitle,
+                    priority = priority, priorityLocked = true, durationMinutes = duration,
                     description = description.trim(),
                     scheduledDate = validDate,
                     scheduledTime = cleanTime
@@ -275,7 +276,7 @@ class TodayViewModel(
         }
     }
 
-    fun quickAddTask(title: String, time: String?, type: TaskType) {
+    fun quickAddTask(title: String, time: String?, type: TaskType, priority: TaskPriority, duration: Int?) {
         if (title.isBlank()) return
         viewModelScope.launch {
             scheduleRepository.createTasksWithAutoAlarm(
@@ -283,6 +284,7 @@ class TodayViewModel(
                     TaskEntity(
                         title = title.trim(),
                         taskType = type,
+                        priority = priority, priorityLocked = true, durationMinutes = duration,
                         scheduledDate = selectedDateFlow.value.toString(),
                         scheduledTime = time?.takeIf { it.isNotBlank() }
                     )

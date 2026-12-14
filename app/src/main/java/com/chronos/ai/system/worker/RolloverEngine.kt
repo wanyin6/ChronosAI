@@ -95,7 +95,7 @@ class RolloverEngine(
         val ddlTasks = scheduleRepository.getTodoTasksWithDeadline()
         for (task in ddlTasks) {
             val ddl = task.deadline ?: continue
-            if (ddl <= redlineThreshold && (task.priority != TaskPriority.REDLINE || !task.isStrongAlarm)) {
+            if (!task.priorityLocked && ddl <= redlineThreshold && (task.priority != TaskPriority.REDLINE || !task.isStrongAlarm)) {
                 val targetDate = if (task.scheduledDate > todayIso) todayIso else task.scheduledDate
                 val alarm = task.alarmTime ?: scheduleRepository.computeDefaultDdlAlarm(ddl, now)
                 scheduleRepository.updateTask(

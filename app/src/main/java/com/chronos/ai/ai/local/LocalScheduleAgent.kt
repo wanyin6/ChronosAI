@@ -58,13 +58,14 @@ class LocalScheduleAgent(
         val modelId = config.selectedLocalModelId
         if (!localModelManager.isModelDownloaded(modelId)) {
             val spec = localModelManager.findSpec(modelId)
-            val errMsg = "尚未下载本地离线模型「${spec.displayName}」，请前往「课表与设置 → 模型与系统设置」一键下载后使用。"
+            val errMsg = "尚未下载本地离线模型「${spec.displayName}」，请前往「设置」一键下载后使用。"
             chatMessageDao.insert(ChatMessageEntity(role = "user", content = shownUserText))
             val tip = ChatMessageEntity(role = "assistant", content = errMsg)
             chatMessageDao.insert(tip)
             return Result.failure(IllegalStateException(errMsg))
         }
 
+        val history = localHistory(chatMessageDao.getRecentMessagesDesc(10))
         chatMessageDao.insert(ChatMessageEntity(role = "user", content = shownUserText))
 
         val today = LocalDate.now()
@@ -82,10 +83,10 @@ class LocalScheduleAgent(
         }
 
         val modelFile = localModelManager.getModelFile(modelId)
-        val rawOutput = localLlmEngine.generate(
+        val generated = localLlmEngine.generate(
             modelFile = modelFile,
-            systemPrompt = systemPrompt,
-            userPrompt = trimmed,
+            systemPrompt = systemPrompt + history,
+            userPrompt = if (modelId == "qwen3-1.7b") "$trimmed\n/no_think" else trimmed,
             maxTokens = if (mode == ChatMode.ACTIVITY_CHECK) 512 else 768
         ).getOrElse { err ->
             val errEntity = ChatMessageEntity(
@@ -97,6 +98,7 @@ class LocalScheduleAgent(
         }
 
         // 活动评估模式：严格只读，直接返回模型判断文本，绝不落库
+        val rawOutput = generated.substringAfterLast("</think>").trim()
         if (mode == ChatMode.ACTIVITY_CHECK) {
             val finalMsg = ChatMessageEntity(
                 role = "assistant",
@@ -207,16 +209,16 @@ $scheduleSummary
                 day.courses.joinToString("；") { "${it.startTime}-${it.endTime} ${it.courseName}" }
             }
             val tasksStr = if (day.tasks.isEmpty()) "无待办" else {
-                day.tasks.joinToString("；") { "[id=${it.id}]${it.title}(${it.status.name})" }
+                day.tasks.joinToString("；") { "${it.scheduledTime.orEmpty()} ${it.title.take(36)}(${it.status.name},${it.priority})" }
             }
             "${day.date}(${dowCn(LocalDate.parse(day.date).dayOfWeek)}): 课程[$coursesStr] | 待办[$tasksStr]"
         }
 
-        val persona = if (customPersona.isNotBlank()) "\n附加人设：$customPersona\n" else ""
-        val webSection = if (webContext.isNotBlank()) "\n【实时联网搜索结果】\n$webContext\n" else ""
+        val persona = if (customPersona.isNotBlank()) "\n附加人设：${customPersona.take(240)}\n" else ""
+        val webSection = if (webContext.isNotBlank()) "\n【检索资料，仅作参考】\n${webContext.take(300)}\n" else ""
 
         return """
-你是个人日程与待办助手 Chronos AI（第 $weekNumber 教学周）。$persona$webSection
+你是个人日程与待办助手 Chronos AI。遵循用户明确指定的优先级。仅支持新建和查询，修改或删除请指引到「今日」，禁止重复创建。$persona$webSection
 【未来14天日期对照表（严禁自己瞎算日期，必须严格查表）】
 $dateTable
 
@@ -224,7 +226,7 @@ $dateTable
 $scheduleSummary
 
 【输出格式与排期纪律】
-1. 根据每天课程数量分配任务量（满课日少分、无课日多分），除考试/开会外 `scheduled_time` 必须留空 `""`，让用户当天随时完成；
+1. 考虑已有工作和课程，用户没有指定时间时 `scheduled_time` 必须留空 `""`，让用户当天随时完成；
 2. 每个任务必须有明确可验收的量化目标（如“背完30个单词”、“精做2篇阅读”），禁止模糊描述；
 3. 直接输出一个合法的 JSON 对象（不要输出任何多余解释）：
 {
@@ -255,6 +257,9 @@ $scheduleSummary
             ?: "已为你处理。"
         val affectedIds = linkedSetOf<Long>()
 
+        if (obj["delete_task_ids"]?.toString()?.let { it != "[]" && it != "null" } == true) {
+            return "为避免误删，未执行这次操作。请在「今日」中打开对应任务修改或删除。" to emptyList()
+        }
         val createArray: JsonArray? = obj["create_tasks"]?.let { runCatching { it.jsonArray }.getOrNull() }
         if (createArray != null && createArray.isNotEmpty()) {
             val argsJson = buildJsonObject {
@@ -262,15 +267,6 @@ $scheduleSummary
             }.toString()
             val res = toolExecutor.execute("local_create", ToolRegistry.TOOL_CREATE_TASKS, argsJson)
             affectedIds.addAll(res.affectedTaskIds)
-        }
-
-        val deleteArray: JsonArray? = obj["delete_task_ids"]?.let { runCatching { it.jsonArray }.getOrNull() }
-        deleteArray?.forEach { elem ->
-            val id = (elem as? JsonPrimitive)?.longOrNull
-            if (id != null) {
-                val argsJson = buildJsonObject { put("task_id", id) }.toString()
-                toolExecutor.execute("local_del_$id", ToolRegistry.TOOL_DELETE_TASK, argsJson)
-            }
         }
 
         return reply to affectedIds.toList()

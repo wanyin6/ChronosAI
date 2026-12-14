@@ -24,3 +24,9 @@
 **/*.apk
 **/*.aab
 !/course-template.csv
+!/.github/
+!/docs/
+!/LICENSE
+!/CHANGELOG.md
+!/CONTRIBUTING.md
+!/SECURITY.md

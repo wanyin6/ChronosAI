@@ -34,9 +34,9 @@ fun WelcomeScreen(container: AppContainer, notify: () -> Unit, finish: (ChronosT
     val free = remember(state.downloadingModelId) { manager.getModelFile(model).parentFile?.usableSpace ?: 0L }
     val supported = android.os.Build.SUPPORTED_ABIS.any { it == "arm64-v8a" || it == "x86_64" }
     var step by rememberSaveable { mutableIntStateOf(0) }
-    Dialog({ finish(null) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog({ finish(null) }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.safeDrawingPadding().padding(22.dp)) {
+            Column(Modifier.safeDrawingPadding().padding(horizontal = 22.dp, vertical = 12.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Text("CHRONOS    /    0" + (step+1) + "   —   03", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     TextButton({ finish(null) }) { Text("跳过") }
@@ -82,10 +82,14 @@ fun WelcomeScreen(container: AppContainer, notify: () -> Unit, finish: (ChronosT
                                 TextButton({ finish(ChronosTab.ScheduleSettings) }) { Text("我有课表，去导入") }
                             }
                         }
+                        Button(
+                            onClick = { if (step < 2) step++ else finish(ChronosTab.Today) },
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(min = 56.dp)
+                        ) {
+                            Text(listOf("检查设备环境", "继续使用日程", "进入今日")[step])
+                        }
+                        Spacer(Modifier.height(28.dp))
                     }
-                }
-                Button({ if (step < 2) step++ else finish(ChronosTab.Today) }, Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 54.dp)) {
-                    Text(listOf("检查设备环境", "继续使用日程", "进入今日")[step])
                 }
             }
         }

@@ -1,16 +1,16 @@
 <div align="center">
 
-<img src="app/src/main/res/drawable/neko_idle.webp" width="112" alt="Chronos AI 猫猫挂件">
+<img src="docs/chronos.svg" width="112" alt="Chronos AI 日出图标">
 
 # Chronos AI
 
-**把课表、待办和截止提醒放进同一条时间轴。**
+**把目标拆进每天的空闲时间，统一管理学习、工作和日常待办。**
 
 [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-287a59)](#第一次使用)
 [![Android CI](https://github.com/wanyin6/ChronosAI/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/wanyin6/ChronosAI/actions/workflows/android.yml)
 [![非商业使用](https://img.shields.io/badge/License-Noncommercial-6751a4)](LICENSE)
 
-### [下载 Android 版 v1.2 · 预发布](https://github.com/wanyin6/ChronosAI/releases/download/v1.2/ChronosAI-v1.2-release.apk)
+### [下载 Android 版 v1.3 · 正式版](https://github.com/wanyin6/ChronosAI/releases/download/v1.3/ChronosAI-v1.3-release.apk)
 
 [版本记录](CHANGELOG.md)　·　[课表模板](course-template.csv)　·　[使用指南](docs/guide.md)　·　[反馈问题](https://github.com/wanyin6/ChronosAI/issues/new/choose)
 
@@ -18,8 +18,8 @@
 
 ## 第一次使用
 
-1. **安装**　下载上方的 `-release.apk`。Android 8.0 及以上可用，普通提醒无需 Root。已安装 GitHub 公开版 v1.1 的用户可直接覆盖升级。[开发版迁移与签名核验](docs/guide.md#安装与升级)
-2. **导入课表**　在「课表与设置」核对开学日期，进入「课表导入 → 多校通用」，设置本校作息，选择 XLSX、CSV、TSV 或粘贴整张表。确认会替换现有课表，请先备份。
+1. **安装**　下载上方的 `-release.apk`。Android 8.0 及以上可用，普通提醒无需 Root。已安装 GitHub 签名版 v1.1 或 v1.2 的用户可以覆盖升级。独立体验版需要手动迁移数据。[开发版迁移与签名核验](docs/guide.md#安装与升级)
+2. **导入课表**　在「设置 → 日程」核对开学日期，进入「课表导入 → 多校通用」，设置本校作息，选择 XLSX、CSV、TSV 或粘贴整张表。确认会替换现有课表，请先备份。
 3. **检查提醒**　开启通知，检查精确闹钟和全屏提醒权限。先锁屏测试一次，再用于考试或重要截止日。
 
 ## 你可以这样用
@@ -28,7 +28,8 @@
 | --- | --- |
 | 看今天先做什么 | 打开「今日」，按时间查看课程和固定日程，全天任务排在后面 |
 | 判断社团活动是否撞课 | 在「对话」选活动评估，先看冲突，再决定是否加入日程 |
-| 把项目拆进空闲时段 | 使用智能排期，说明截止时间、预计耗时和不可用时段 |
+| 把项目拆进空闲时段 | 在「今日 → 制定目标」选择四级、面试或汇报，预览后保存 |
+| 忘了打卡 | 在今日的待核实入口补记完成量，决定是否补排余量 |
 | 从课件中找作业要求 | 在云端排期发送文档，模型可按页、工作表或关键词读取片段 |
 
 **数据如何处理**　多校通用表格解析在手机上完成。云端 AI 需要自备 API Key，使用时会将相关对话、日程或文件片段发给所配置的服务商，可能产生费用。本地模型需先下载。[隐私与备份说明](docs/guide.md#数据与备份)

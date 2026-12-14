@@ -1,5 +1,15 @@
 # 版本记录
 
+## [v1.3](https://github.com/wanyin6/ChronosAI/releases/tag/v1.3) · 每日目标规划
+
+正式版 · versionCode 18 · [比较 v1.2 与 v1.3](https://github.com/wanyin6/ChronosAI/compare/v1.2...v1.3)
+
+- 今日页新增周历、重点事项、项目进度和按天分组的计划预览。
+- 支持四级备考、工作汇报、面试和自定义总量计划，按现有日程寻找空档。
+- 未勾选的计划可补记、部分完成或预览补排。支持手动指定优先级和任务时长。
+- 新用户优先使用本地模式，新增 Qwen3 1.7B 试用选项。
+- 引导按钮跟随内容滚动，采用日出与时钟图标，支持 Android 13 主题图标。
+
 ## [v1.2](https://github.com/wanyin6/ChronosAI/releases/tag/v1.2) · 多校课表导入
 
 预发布 · versionCode 17 · [比较 v1.1 与 v1.2](https://github.com/wanyin6/ChronosAI/compare/v1.1...v1.2)

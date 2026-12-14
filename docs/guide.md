@@ -1,23 +1,28 @@
 # Chronos AI 使用指南
 
-[返回首页](../README.md) · [下载 v1.2](https://github.com/wanyin6/ChronosAI/releases/tag/v1.2)
+[返回首页](../README.md) · [下载 v1.3](https://github.com/wanyin6/ChronosAI/releases/tag/v1.3)
 
 ## 安装与升级
 
-在发布页的 Assets 下选择 `ChronosAI-v1.2-release.apk`。Source code 是源码压缩包。首次安装时，Android 可能要求为下载文件的浏览器或文件管理器开启安装权限。
+在发布页的 Assets 下选择 `ChronosAI-v1.3-release.apk`。Source code 是源码压缩包。首次安装时，Android 可能要求为下载文件的浏览器或文件管理器开启安装权限。
 
-公开版 v1.1 可直接升级到 v1.2。若系统提示签名冲突，先确认旧版来源。开发调试版签名不同，卸载前请导出并核实备份，另存原始文档。卸载会清除应用私有数据。
+公开签名版 v1.1、v1.2 可覆盖升级到 v1.3。建议先备份。
+
+**体验版用户**　正式版与「Chronos 体验版」使用不同包名，数据不会自动合并。若要迁移，请在体验版「设置 → 数据」导出 JSON，先备份正式版，再在正式版恢复。恢复会替换现有数据。请在核实任务、课表和提醒之前保留原应用。
+
+若系统提示签名冲突，先确认旧版来源。开发调试版签名不同，卸载前请导出并核实备份，另存原始文档。卸载会清除应用私有数据。
 
 | 核验项目 | SHA-256 |
 | --- | --- |
+| v1.3 发布 APK | `caa6779c463f135335abd79e359c6c953bc096468321a933d66b1c0574ccd3d7` |
 | v1.2 发布 APK | `b531a359e4a990e0500f79685c7f9b9638ef68a42cc46a3464570cef1f665411` |
-| v1.1 和 v1.2 发布签名证书 | `4bc38d8858a3b48a6b2e2056e5a1cdd77c39e4fcec747af5990cd1d9868ba28c` |
+| v1.1 至 v1.3 发布签名证书 | `4bc38d8858a3b48a6b2e2056e5a1cdd77c39e4fcec747af5990cd1d9868ba28c` |
 
-Windows 可用 `Get-FileHash .\ChronosAI-v1.2-release.apk` 核对文件。已安装 Android SDK Build Tools 的用户可用 `apksigner verify --print-certs ChronosAI-v1.2-release.apk` 核对证书。
+Windows 可用 `Get-FileHash .\ChronosAI-v1.3-release.apk` 核对文件。已安装 Android SDK Build Tools 的用户可用 `apksigner verify --print-certs ChronosAI-v1.3-release.apk` 核对证书。
 
 ## 多校课表导入
 
-先核对学期第一周的周一日期，再进入「课表与设置 → 课表导入 → 多校通用」。调整作息时，每节填写一个时间段，如 `08:00-08:45 08:55-09:40`。课表已有起止时间时优先使用原时间。
+先核对学期第一周的周一日期，再进入「课表 → 课表导入 → 多校通用」。调整作息时，每节填写一个时间段，如 `08:00-08:45 08:55-09:40`。课表已有起止时间时优先使用原时间。
 
 | 手头的资料 | 推荐方式 |
 | --- | --- |

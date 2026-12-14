@@ -4,7 +4,7 @@
 
 ## 本地构建
 
-准备 JDK 17 和 Android SDK Platform 35。使用 Android Studio 打开仓库根目录，或配置好 `JAVA_HOME` 与 `ANDROID_HOME` 后运行仓库自带的 Gradle Wrapper。
+准备 JDK 17、Android SDK Platform 35、NDK 27.3.13750724 和 CMake 3.22.1。首次构建会下载并校验 [llama.cpp b6500](https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/b6500)。离线构建可将环境变量 `CHRONOS_LLAMA_ARCHIVE` 指向提前下载的同一份 tar.gz 文件。使用 Android Studio 打开仓库根目录，或配置好 `JAVA_HOME` 与 `ANDROID_HOME` 后运行仓库自带的 Gradle Wrapper。
 
 **Windows PowerShell**
 

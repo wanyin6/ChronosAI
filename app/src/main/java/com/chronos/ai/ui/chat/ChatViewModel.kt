@@ -81,6 +81,7 @@ class ChatViewModel(
 
     private val json = OpenAiClientFactory.json
     private val isSendingFlow = MutableStateFlow(false)
+    private val localOutput = MutableStateFlow("")
     private val statusHintFlow = MutableStateFlow<String?>(null)
     private val pendingAttachmentsFlow = MutableStateFlow<List<ChatAttachment>>(emptyList())
     private val attachmentPreviewsFlow = MutableStateFlow<Map<String, AttachmentPreviewState>>(emptyMap())
@@ -102,7 +103,7 @@ class ChatViewModel(
         attachmentPreviewsFlow,
         appPreferences.configFlow,
         chatModeFlow,
-        aiOrchestrator.streamingContent,
+        combine(aiOrchestrator.streamingContent, localOutput) { cloud, local -> local.ifEmpty { cloud } },
         isHandingOffFlow,
         cloudUsageTracker.state
     ) { values ->
@@ -294,6 +295,7 @@ class ChatViewModel(
         val job = currentSendJob ?: return
         currentSendJob = null
         job.cancel()
+        localOutput.value = ""
         isSendingFlow.value = false
         statusHintFlow.value = null
     }
@@ -367,6 +369,11 @@ class ChatViewModel(
                     attachments = attachments,
                     mode = mode,
                     preProcessedAttachments = preProcessed,
+                    onLocalOutput = { text ->
+                        viewModelScope.launch {
+                            if (currentSendJob === owner && owner.isActive) localOutput.value = text
+                        }
+                    },
                     onLocalStage = { stage ->
                         viewModelScope.launch {
                             if (currentSendJob === owner && owner.isActive) statusHintFlow.value = stage
@@ -376,6 +383,7 @@ class ChatViewModel(
             } finally {
                 if (currentSendJob === owner) {
                     isSendingFlow.value = false
+                    localOutput.value = ""
                     statusHintFlow.value = null
                     currentSendJob = null
                 }

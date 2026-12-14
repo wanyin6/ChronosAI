@@ -19,18 +19,22 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
+const val FAST_MODEL = "qwen2.5-0.5b"
+
 data class LocalModelSpec(
     val id: String,
     val displayName: String,
     val sizeLabel: String,
     val description: String,
     val fileName: String,
-    val downloadUrl: String
+    val downloadUrl: String,
+    val sha256: String? = null
 )
 
 data class ModelDownloadState(
     val downloadingModelId: String? = null,
     val progress: Float = 0f,
+    val verifying: Boolean = false,
     val downloadedMb: Long = 0L,
     val totalMb: Long = 0L,
     val errorMessage: String? = null
@@ -45,9 +49,18 @@ class LocalModelManager(private val context: Context) {
     companion object {
         val AVAILABLE_MODELS: List<LocalModelSpec> = listOf(
             LocalModelSpec(
+                id = FAST_MODEL,
+                displayName = "极速 · Qwen2.5 0.5B",
+                sizeLabel = "约 491 MB",
+                description = "适合短问答和明确提醒，例如「明天下午三点提醒我取快递」。复杂计划请用「今日 → 制定目标」。",
+                fileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                downloadUrl = "https://modelscope.cn/models/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/master/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                sha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+            ),
+            LocalModelSpec(
                 id = "qwen2.5-1.5b",
-                displayName = "轻量 · Qwen2.5 1.5B",
-                sizeLabel = "约 1.05 GB",
+                displayName = "均衡 · Qwen2.5 1.5B",
+                sizeLabel = "约 1.12 GB",
                 description = "省内存、响应快，适合日常提醒与中等长度通知拆解（推荐 6GB+ 内存手机）",
                 fileName = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
                 downloadUrl = "https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/qwen2.5-1.5b-instruct-q4_k_m.gguf"
@@ -116,6 +129,7 @@ class LocalModelManager(private val context: Context) {
         val targetFile = getModelFile(modelId)
         val partFile = getPartFile(modelId)
 
+        _downloadState.value = ModelDownloadState(downloadingModelId = spec.id)
         downloadJob = scope.launch {
             val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
             val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ChronosAI:ModelDownload")
@@ -157,6 +171,24 @@ class LocalModelManager(private val context: Context) {
                 check(partFile.length() > 50L * 1024 * 1024 && partFile.inputStream().use {
                     java.io.DataInputStream(it).readInt() == 0x47475546
                 }) { "下载内容不是有效的 GGUF 模型，请清除下载后重试" }
+                spec.sha256?.let { expected ->
+                    _downloadState.value = _downloadState.value.copy(progress = 1f, verifying = true, errorMessage = null)
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    partFile.inputStream().use { input ->
+                        val buffer = ByteArray(128 * 1024)
+                        while (true) {
+                            ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            digest.update(buffer, 0, count)
+                        }
+                    }
+                    if (digest.digest().joinToString("") { "%02x".format(it) } != expected) {
+                        partFile.delete()
+                        error("模型校验失败，请重新下载")
+                    }
+                }
+                ensureActive()
                 if (!partFile.renameTo(targetFile)) {
                     throw IllegalStateException("保存模型文件失败")
                 }

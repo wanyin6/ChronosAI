@@ -34,6 +34,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v5
+      - name: Install native toolchain
+        run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;27.3.13750724" "cmake;3.22.1"
       - name: Run unit tests and build debug APK
         run: ./gradlew --no-daemon --stacktrace --info testDebugUnitTest assembleDebug
       - name: Save test reports

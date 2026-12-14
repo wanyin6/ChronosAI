@@ -33,7 +33,7 @@ data class AppConfig(
     val autoSyncCoursesEnabled: Boolean = true,
     val lastCourseSyncInfo: String = "",
     val useLocalModel: Boolean = true,
-    val selectedLocalModelId: String = "qwen2.5-1.5b",
+    val selectedLocalModelId: String = com.chronos.ai.ai.local.FAST_MODEL,
     val webSearchEnabled: Boolean = false,
     val noAlarmBeforeFirstClassEnd: Boolean = true,
     val weekendEarliestAlarmTime: String = "11:00",
@@ -104,7 +104,7 @@ class AppPreferences(private val context: Context) {
             lastCourseSyncInfo = prefs[Keys.LAST_COURSE_SYNC_INFO] ?: "",
             useLocalModel = prefs[Keys.USE_LOCAL_MODEL] ?: prefs[Keys.API_KEY].isNullOrBlank(),
             selectedLocalModelId = prefs[Keys.SELECTED_LOCAL_MODEL_ID]?.takeIf { it.isNotBlank() }
-                ?: "qwen2.5-1.5b",
+                ?: com.chronos.ai.ai.local.FAST_MODEL,
             webSearchEnabled = prefs[Keys.WEB_SEARCH_ENABLED] ?: false,
             noAlarmBeforeFirstClassEnd = prefs[Keys.NO_ALARM_BEFORE_FIRST_CLASS_END] ?: true,
             weekendEarliestAlarmTime = prefs[Keys.WEEKEND_EARLIEST_ALARM_TIME]?.takeIf { it.isNotBlank() }

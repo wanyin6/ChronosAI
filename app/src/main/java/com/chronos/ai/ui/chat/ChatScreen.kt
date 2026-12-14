@@ -155,7 +155,8 @@ fun ChatScreen(
 
     LaunchedEffect(uiState.messages.size, uiState.streamingText.length) {
         if (uiState.messages.isNotEmpty()) {
-            listState.animateScrollToItem(uiState.messages.lastIndex)
+            if (uiState.isSending && uiState.streamingText.isNotBlank()) listState.scrollToItem(uiState.messages.size)
+            else listState.animateScrollToItem(uiState.messages.lastIndex)
         }
     }
 
@@ -1338,7 +1339,7 @@ private fun LocalWaitBar(stage: String?, stop: () -> Unit) {
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text((stage ?: "准备中") + " · " + elapsed + " 秒",style=MaterialTheme.typography.labelLarge)
-                if (elapsed >= 12L) Text("无需重新打开应用。停止等待后，迟到的推理结果会被忽略。",style=MaterialTheme.typography.bodySmall)
+                if (elapsed >= 12L) Text("可随时停止，无需重新打开应用。",style=MaterialTheme.typography.bodySmall)
             }
             TextButton(onClick=stop) { Text("停止等待") }
         }

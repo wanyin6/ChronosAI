@@ -896,7 +896,11 @@ private fun SettingsTab(
                                     ) {
                                         val pct = (dlState.progress * 100).toInt()
                                         Text(
-                                            text = "下载中 $pct% (${dlState.downloadedMb}/${dlState.totalMb} MB)",
+                                            text = when {
+                                                dlState.verifying -> "正在校验模型文件…"
+                                                dlState.totalMb == 0L -> "已接收 ${dlState.downloadedMb} MB"
+                                                else -> "下载中 $pct% (${dlState.downloadedMb}/${dlState.totalMb} MB)"
+                                            },
                                             style = MaterialTheme.typography.labelSmall
                                         )
                                         TextButton(onClick = onCancelDownload) { Text("取消") }

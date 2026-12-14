@@ -50,6 +50,7 @@ class LocalScheduleAgent(
         mode: ChatMode = ChatMode.SCHEDULE,
         displayContent: String? = null,
         allowQuickReply: Boolean = true,
+        onOutput: (String) -> Unit = {},
         onStage: (String) -> Unit = {}
     ): Result<ChatMessageEntity> {
         val trimmed = userText.trim()
@@ -71,6 +72,19 @@ class LocalScheduleAgent(
         onStage("检查本地模型")
         val config = appPreferences.getConfig()
         val modelId = config.selectedLocalModelId
+        val fast = modelId == FAST_MODEL
+        val schedule = mode == ChatMode.SCHEDULE
+        if (fast && schedule && allowQuickReply) {
+            val reminder = directReminder(trimmed, java.time.LocalDateTime.now())
+            if (reminder != null) {
+                chatMessageDao.insert(ChatMessageEntity(role = "user", content = shownUserText))
+                return saveReminder(reminder)
+            }
+            if (Regex("提醒我|帮我记一下|帮我添加|帮我创建|设置提醒").containsMatchIn(trimmed)) {
+                chatMessageDao.insert(ChatMessageEntity(role = "user", content = shownUserText))
+                return saveReply("还没有添加。请一次说一件事，写明今天、明天或后天和未来的时间，例如「明天下午三点提醒我拿快递」。其他日期可在「今日」添加。", emptyList())
+            }
+        }
         if (!localModelManager.isModelDownloaded(modelId)) {
             val spec = localModelManager.findSpec(modelId)
             val errMsg = "尚未下载本地离线模型「${spec.displayName}」，请前往「设置」一键下载后使用。"
@@ -80,7 +94,7 @@ class LocalScheduleAgent(
             return Result.failure(IllegalStateException(errMsg))
         }
 
-        val history = localHistory(chatMessageDao.getRecentMessagesDesc(10))
+        val history = localHistory(chatMessageDao.getRecentMessagesDesc(if (fast) 2 else 10))
         chatMessageDao.insert(ChatMessageEntity(role = "user", content = shownUserText))
 
         val today = LocalDate.now()
@@ -96,7 +110,13 @@ class LocalScheduleAgent(
                     items.joinToString("\n") { "- ${it.title}：${it.snippet}" }
                 } else ""
             } else ""
-            buildLocalSystemPrompt(today, weekNumber, config.customSystemPrompt, webContext)
+            if (fast) {
+                val days = scheduleRepository.getScheduleAndTasksInRange(today.toString(), today.plusDays(6).toString())
+                val agenda = days.map { QuickQuery.TODAY.reply(it) }.filterNot { it.endsWith("没有课程和未完成的待办。") }
+                    .joinToString("\n").take(500)
+                "今天是$today。你是只读日程助手，只用简短中文给建议，不能创建或修改任务，不要声称已经操作。" +
+                    "复杂计划引导到「今日 → 制定目标」。${config.customSystemPrompt.take(100)}\n日程摘要：$agenda\n${webContext.take(200)}"
+            } else buildLocalSystemPrompt(today, weekNumber, config.customSystemPrompt, webContext)
         }
 
         val modelFile = localModelManager.getModelFile(modelId)
@@ -105,7 +125,11 @@ class LocalScheduleAgent(
             onStage = onStage,
             systemPrompt = systemPrompt + history,
             userPrompt = if (modelId == "qwen3-1.7b") "$trimmed\n/no_think" else trimmed,
-            maxTokens = if (mode == ChatMode.ACTIVITY_CHECK) 512 else 768
+            maxTokens = if (fast && schedule) 320 else if (!schedule) 512 else 768,
+            onOutput = { raw ->
+                val visible = visibleReply(raw, structured = schedule && !fast)
+                if (visible.isNotBlank()) onOutput(visible)
+            }
         ).getOrElse { err ->
             val errEntity = ChatMessageEntity(
                 role = "assistant",
@@ -124,6 +148,10 @@ class LocalScheduleAgent(
             return Result.failure(IllegalStateException(msg))
         }
         onStage("整理结果")
+        if (fast && schedule) {
+            val answer = visibleReply(rawOutput, false).ifBlank { "没有生成可显示的建议，请换个说法。" }
+            return saveReply("$answer\n\n仅供参考，日程未更改。", emptyList())
+        }
         if (mode == ChatMode.ACTIVITY_CHECK) {
             val finalMsg = ChatMessageEntity(
                 role = "assistant",
@@ -136,6 +164,37 @@ class LocalScheduleAgent(
         }
 
         val (replyText, affectedIds) = parseAndExecuteLocalOutput(rawOutput)
+        return saveReply(replyText, affectedIds)
+    }
+
+    private suspend fun saveReminder(reminder: DirectReminder): Result<ChatMessageEntity> {
+        val date = reminder.at.toLocalDate().toString()
+        val time = reminder.at.toLocalTime().toString()
+        val day = scheduleRepository.getScheduleAndTasksInRange(date, date).single()
+        if (day.tasks.any { it.title == reminder.title && it.scheduledTime == time && it.status == TaskStatus.TODO }) {
+            return saveReply("$date $time 已有「${reminder.title}」，没有重复添加。", emptyList())
+        }
+        val task = buildJsonObject {
+            put("title", reminder.title)
+            put("scheduled_date", date)
+            put("scheduled_time", time)
+            put("alarm_time", "$date $time")
+        }
+        currentCoroutineContext().ensureActive()
+        val args = buildJsonObject { put("tasks_list", JsonArray(listOf(task))) }
+        val saved = toolExecutor.execute("local_create", ToolRegistry.TOOL_CREATE_TASKS, args.toString())
+        if (saved.affectedTaskIds.isEmpty()) return saveReply("未能保存，请在「今日」检查。", emptyList())
+        val alarm = scheduleRepository.getTaskById(saved.affectedTaskIds.first())?.alarmTime
+            ?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime() }
+        val notice = when (alarm) {
+            null -> "没有设置提醒，请在「今日」检查。"
+            reminder.at -> "已设提醒，请确认系统已允许通知。"
+            else -> "按免打扰设置，实际提醒时间为 ${alarm.toLocalDate()} ${alarm.toLocalTime()}。"
+        }
+        return saveReply("已添加「${reminder.title}」 · $date $time。$notice", saved.affectedTaskIds)
+    }
+
+    private suspend fun saveReply(replyText: String, affectedIds: List<Long>): Result<ChatMessageEntity> {
         val hasCard = affectedIds.isNotEmpty()
         val finalMsg = ChatMessageEntity(
             role = "assistant",
@@ -274,9 +333,10 @@ $scheduleSummary
     }
 
     private suspend fun parseAndExecuteLocalOutput(rawOutput: String): Pair<String, List<Long>> {
-        val jsonStr = extractJsonObject(rawOutput) ?: return rawOutput to emptyList()
-        val obj = runCatching { json.parseToJsonElement(jsonStr).jsonObject }.getOrNull()
-            ?: return rawOutput to emptyList()
+        val invalid = "没有得到完整的排期，未添加任务。请补充日期和时间后重试。" to emptyList<Long>()
+        val jsonStr = rawOutput.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val obj = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(jsonStr).jsonObject }.getOrNull()
+            ?: return invalid
 
         val reply = (obj["reply"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: "已为你处理。"
@@ -287,23 +347,24 @@ $scheduleSummary
         }
         val createArray: JsonArray? = obj["create_tasks"]?.let { runCatching { it.jsonArray }.getOrNull() }
         if (createArray != null && createArray.isNotEmpty()) {
+            for (item in createArray) {
+                val task = item as? JsonObject ?: return invalid
+                fun field(key: String) = (task[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                if (field("title").isBlank() || field("title") in listOf("事项", "任务标题")) return invalid
+                if (runCatching { LocalDate.parse(field("scheduled_date")) }.isFailure) return invalid
+                val time = field("scheduled_time")
+                if (time.isNotBlank() && !Regex("""(?:[01]\d|2[0-3]):[0-5]\d""").matches(time)) return invalid
+            }
+            currentCoroutineContext().ensureActive()
             val argsJson = buildJsonObject {
                 put("tasks_list", createArray)
             }.toString()
             val res = toolExecutor.execute("local_create", ToolRegistry.TOOL_CREATE_TASKS, argsJson)
+            if (res.affectedTaskIds.isEmpty()) return invalid
             affectedIds.addAll(res.affectedTaskIds)
         }
 
         return reply to affectedIds.toList()
-    }
-
-    private fun extractJsonObject(raw: String): String? {
-        val start = raw.indexOf('{')
-        val end = raw.lastIndexOf('}')
-        if (start != -1 && end > start) {
-            return raw.substring(start, end + 1)
-        }
-        return null
     }
 
     private fun dowCn(dow: DayOfWeek): String = when (dow) {

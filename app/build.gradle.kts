@@ -9,11 +9,17 @@ plugins {
 android {
     namespace = "com.chronos.ai"
     compileSdk = 35
+    ndkVersion = "27.3.13750724"
+    externalNativeBuild.cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = "3.22.1"
+    }
 
     defaultConfig {
         applicationId = "com.chronos.ai"
         manifestPlaceholders["chronosName"] = "@string/app_name"
         minSdk = 26
+        externalNativeBuild.cmake { targets += "chronos" }
         targetSdk = 35
         versionCode = 18
         versionName = "1.3"
@@ -90,6 +96,6 @@ dependencies {
     // WorkManager & libsu (Root) & 端侧离线 LLM & 离线中文 OCR
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.libsu.core)
-    implementation(libs.llama.android)
+
     implementation(libs.mlkit.text.chinese)
 }

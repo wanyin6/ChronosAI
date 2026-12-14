@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.chronos.ai.ai.local.FAST_MODEL
 import com.chronos.ai.R
 import com.chronos.ai.di.AppContainer
 import kotlinx.coroutines.launch
@@ -26,12 +27,14 @@ fun WelcomeScreen(container: AppContainer, notify: () -> Unit, finish: (ChronosT
     val scope = rememberCoroutineScope()
     val manager = container.localModelManager
     val state by manager.downloadState.collectAsStateWithLifecycle()
-    val model = "qwen2.5-1.5b"
-    val ready = remember(state) { manager.isModelDownloaded(model) }
+    var model by rememberSaveable { mutableStateOf(state.downloadingModelId ?: FAST_MODEL) }
+    val options = listOf(manager.findSpec(FAST_MODEL), manager.findSpec("qwen2.5-1.5b"))
+    val required = if (model == FAST_MODEL) 620_000_000L else 1_300_000_000L
+    val ready = remember(model, state) { manager.isModelDownloaded(model) }
     val memory = remember { ActivityManager.MemoryInfo().apply {
         context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(this)
     } }
-    val free = remember(state.downloadingModelId) { manager.getModelFile(model).parentFile?.usableSpace ?: 0L }
+    val free = remember(model, state.downloadingModelId) { manager.getModelFile(model).parentFile?.usableSpace ?: 0L }
     val supported = android.os.Build.SUPPORTED_ABIS.any { it == "arm64-v8a" || it == "x86_64" }
     var step by rememberSaveable { mutableIntStateOf(0) }
     Dialog({ finish(null) }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -56,20 +59,38 @@ fun WelcomeScreen(container: AppContainer, notify: () -> Unit, finish: (ChronosT
                             }
                             1 -> {
                                 Text("设备内存 %.1f GB   ·   存储可用 %.1f GB".format(memory.totalMem / 1e9, free / 1e9))
-                                Hint("轻量 · Qwen2.5 1.5B", "约 1.05 GB，建议在 Wi-Fi 下下载。模型在本机处理文字，可在设置中更换。")
-                                if (!supported || memory.totalMem < 5_500_000_000L || free < 1_300_000_000L && !ready)
+                                options.forEach { spec ->
+                                    val selected = spec.id == model
+                                    Surface(onClick = { model = spec.id }, enabled = state.downloadingModelId == null,
+                                        shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth(),
+                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                                        Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            RadioButton(selected, onClick = null)
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(spec.displayName, style = MaterialTheme.typography.titleMedium)
+                                                Text(spec.sizeLabel + " · " + spec.description, style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    }
+                                }
+                                if (!supported || memory.totalMem < (if (model == FAST_MODEL) 3_500_000_000L else 5_500_000_000L) || free < required && !ready)
                                     Text("当前设备可能不适合本地推理，建议先使用日程功能。")
                                 if (state.downloadingModelId != null) {
                                     LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
-                                    Text("下载中，可继续下一步。下载进度在设置中查看。")
+                                    Text(when {
+                                        state.verifying -> "下载完成，正在校验模型文件…"
+                                        state.errorMessage != null -> state.errorMessage.orEmpty()
+                                        state.totalMb == 0L -> "正在连接或接收模型，已下载 ${state.downloadedMb} MB"
+                                        else -> "正在下载 ${(state.progress * 100).toInt()}%，可继续下一步。下载进度在设置中查看。"
+                                    })
                                 } else {
                                     Button(onClick = { scope.launch {
                                         container.appPreferences.setSelectedLocalModelId(model)
                                         container.appPreferences.setUseLocalModel(true)
                                         if (!ready) manager.startDownload(model)
                                         else step = 2
-                                    } }, enabled = supported && (ready || free >= 1_300_000_000L)) {
-                                        Text(if (ready) "启用已下载的轻量模型" else "下载并选用轻量模型")
+                                    } }, enabled = supported && (ready || free >= required)) {
+                                        Text(if (ready) "启用已下载的模型" else "下载并启用 ${manager.findSpec(model).sizeLabel}")
                                     }
                                     state.errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                                 }

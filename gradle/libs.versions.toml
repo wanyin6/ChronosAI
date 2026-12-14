@@ -15,7 +15,6 @@ kotlinxSerialization = "1.7.3"
 coroutines = "1.9.0"
 workManager = "2.10.0"
 libsu = "6.0.0"
-llamaAndroid = "0.1.1"
 mlkitTextChinese = "16.0.1"
 
 [libraries]
@@ -50,7 +49,6 @@ kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 # 后台任务 & Root
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workManager" }
 libsu-core = { group = "com.github.topjohnwu.libsu", name = "core", version.ref = "libsu" }
-llama-android = { group = "dev.ffmpegkit-maintained", name = "llama-android", version.ref = "llamaAndroid" }
 mlkit-text-chinese = { group = "com.google.mlkit", name = "text-recognition-chinese", version.ref = "mlkitTextChinese" }
 
 [plugins]

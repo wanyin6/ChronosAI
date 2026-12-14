@@ -252,6 +252,7 @@ class AiOrchestrator(
         attachments: List<ChatAttachment> = emptyList(),
         mode: ChatMode = ChatMode.SCHEDULE,
         preProcessedAttachments: Map<String, ProcessedAttachment> = emptyMap(),
+        onLocalOutput: (String) -> Unit = {},
         onLocalStage: (String) -> Unit = {}
     ): Result<ChatMessageEntity> {
         val isActivityCheck = mode == ChatMode.ACTIVITY_CHECK
@@ -295,7 +296,7 @@ class AiOrchestrator(
                 userText = combinedForLocal,
                 mode = mode,
                 displayContent = displayContent,
-                allowQuickReply = attachments.isEmpty(), onStage = onLocalStage
+                allowQuickReply = attachments.isEmpty(), onOutput = onLocalOutput, onStage = onLocalStage
             )
         }
         if (config.apiKey.isBlank()) {

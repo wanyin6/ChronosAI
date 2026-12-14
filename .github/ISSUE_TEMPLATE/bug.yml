@@ -1,0 +1,29 @@
+name: 故障反馈
+description: 安装、运行、闹钟或其他功能出现异常。
+title: "[故障反馈] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "内容会公开。请移除学号、姓名、密码、Cookie、密钥和个人日程。安全问题请使用[私密报告](https://github.com/wanyin6/ChronosAI/security/advisories/new)。"
+  - type: textarea
+    id: detail_0
+    attributes:
+      label: 版本与设备
+      description: 应用版本、Android 版本、手机型号
+    validations:
+      required: true
+  - type: textarea
+    id: detail_1
+    attributes:
+      label: 复现步骤
+      description: 操作了什么，何时出现问题？
+    validations:
+      required: true
+  - type: textarea
+    id: detail_2
+    attributes:
+      label: 预期和实际表现
+      description: 闹钟问题请注明屏幕状态和权限设置。
+    validations:
+      required: true

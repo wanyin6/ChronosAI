@@ -1,0 +1,22 @@
+name: 功能建议
+description: 说明希望改善的使用场景。
+title: "[功能建议] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: "内容会公开。请移除学号、姓名、密码、Cookie、密钥和个人日程。安全问题请使用[私密报告](https://github.com/wanyin6/ChronosAI/security/advisories/new)。"
+  - type: textarea
+    id: detail_0
+    attributes:
+      label: 使用场景
+      description: 你想完成什么？现在遇到什么困难？
+    validations:
+      required: true
+  - type: textarea
+    id: detail_1
+    attributes:
+      label: 期望的改变
+      description: 描述理想中的操作和结果。
+    validations:
+      required: true

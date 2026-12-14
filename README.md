@@ -1,45 +1,46 @@
+<div align="center">
+
+<img src="app/src/main/res/drawable/neko_idle.webp" width="112" alt="Chronos AI 猫猫挂件">
+
 # Chronos AI
 
-Android 个人课表与日程助手，支持课表导入、待办流转、截止提醒、桌面小组件和 AI 排期。
+**把课表、待办和截止提醒放进同一条时间轴。**
 
-## 本地构建
+[![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-287a59)](#第一次使用)
+[![Android CI](https://github.com/wanyin6/ChronosAI/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/wanyin6/ChronosAI/actions/workflows/android.yml)
+[![非商业使用](https://img.shields.io/badge/License-Noncommercial-6751a4)](LICENSE)
 
-使用 JDK 17 和 Android SDK 35。通过 Android Studio 打开项目，或配置 ANDROID_HOME 后在项目根目录运行以下命令。
+### [下载 Android 版 v1.2 · 预发布](https://github.com/wanyin6/ChronosAI/releases/download/v1.2/ChronosAI-v1.2-release.apk)
 
-    ./gradlew testDebugUnitTest assembleDebug
+[版本记录](CHANGELOG.md)　·　[课表模板](course-template.csv)　·　[使用指南](docs/guide.md)　·　[反馈问题](https://github.com/wanyin6/ChronosAI/issues/new/choose)
 
-Windows PowerShell 使用 `.\gradlew.bat testDebugUnitTest assembleDebug`。调试包生成在 `app/build/outputs/apk/debug/`。最低支持 Android 8.0。
+</div>
 
-## 使用说明
+## 第一次使用
 
-- 云端模式需在应用内配置兼容 OpenAI 的服务和 API Key。本地模式需先下载模型。
-- 云端排期可读取工作区文件片段。设置页可以删除本机副本，历史聊天和导出备份可能仍含片段。
-- 教务自动续期仅支持项目配置的学校 HTTPS 域名。请勿提交账号、Cookie、签名密钥或个人备份。
-- 在设置页检查通知、精确闹钟、全屏提醒和电池权限。不同设备的后台限制可能影响响铃。
+1. **安装**　下载上方的 `-release.apk`。Android 8.0 及以上可用，普通提醒无需 Root。已安装 GitHub 公开版 v1.1 的用户可直接覆盖升级。[开发版迁移与签名核验](docs/guide.md#安装与升级)
+2. **导入课表**　在「课表与设置」核对开学日期，进入「课表导入 → 多校通用」，设置本校作息，选择 XLSX、CSV、TSV 或粘贴整张表。确认会替换现有课表，请先备份。
+3. **检查提醒**　开启通知，检查精确闹钟和全屏提醒权限。先锁屏测试一次，再用于考试或重要截止日。
 
-## 版本
+## 你可以这样用
 
-v1.1（versionCode 16）包含后台闹钟守护、今日时间轴排序、文件工作区和备份恢复改进。此版本为 Git 历史的起点。
+| 想做的事 | 在应用里怎么做 |
+| --- | --- |
+| 看今天先做什么 | 打开「今日」，按时间查看课程和固定日程，全天任务排在后面 |
+| 判断社团活动是否撞课 | 在「对话」选活动评估，先看冲突，再决定是否加入日程 |
+| 把项目拆进空闲时段 | 使用智能排期，说明截止时间、预计耗时和不可用时段 |
+| 从课件中找作业要求 | 在云端排期发送文档，模型可按页、工作表或关键词读取片段 |
 
-## 下载安装
+**数据如何处理**　多校通用表格解析在手机上完成。云端 AI 需要自备 API Key，使用时会将相关对话、日程或文件片段发给所配置的服务商，可能产生费用。本地模型需先下载。[隐私与备份说明](docs/guide.md#数据与备份)
 
-前往 [GitHub Releases](https://github.com/wanyin6/ChronosAI/releases) 下载名称以 `-release.apk` 结尾的文件。请勿下载 Source code 作为安装包。首次安装时，Android 可能提示为下载所用的浏览器或文件管理器授予安装权限。
+**适配范围**　通用导入支持常见明细表和按星期分列的周课表。不同学校的登录和网页布局尚未逐校验证，教务自动续期目前仅适配 `zfjw.fjlzy.com`。[提交脱敏的课表适配需求](https://github.com/wanyin6/ChronosAI/issues/new?template=timetable.yml)
 
-1. 打开应用，在「课表与设置」添加课程或导入课表。教务自动登录目前只适配 zfjw.fjlzy.com，其他学校可选择「课表导入 → 多校通用」或 ICS 导入。
-2. 按需选择本地模型或自备 API Key 的云端模式。使用云端服务可能产生费用。
-3. 开启提醒权限，使用测试闹钟检查锁屏表现。无需 Root 即可使用普通提醒。
+## 开发与反馈
 
-**从开发版迁移**　公开版使用独立发布签名，无法直接覆盖不同签名的调试版。卸载前请导出并核实 JSON 备份，另行保留原始文档。备份不包含工作区原件、模型、API Key、Cookie 或教务凭据，卸载会清除应用私有数据。
+- [本地构建、测试与提交变更](CONTRIBUTING.md) · Kotlin、Jetpack Compose、Room、WorkManager
+- [报告故障或提出建议](https://github.com/wanyin6/ChronosAI/issues/new/choose) · [私密报告安全问题](SECURITY.md)
+- [查看全部安装包](https://github.com/wanyin6/ChronosAI/releases) · [查看自动构建](https://github.com/wanyin6/ChronosAI/actions)
 
-## 反馈问题
+## 使用许可
 
-请在 [Issues](https://github.com/wanyin6/ChronosAI/issues) 提供手机型号、Android 版本、应用版本和复现步骤。请先移除学号、课表、API Key 和 Cookie 等个人信息。
-
-## 多校通用导入（v1.2）
-
-在「课表与设置 → 课表导入 → 多校通用」核对本校作息和开学日期。选择 XLSX、CSV、TSV，或复制包含表头的整张表。也可打开学校官方 HTTPS 网址，手动登录后在个人课表页点击「读取当前课表」。请核对当前域名。网页会使用 Android WebView 的站点会话，使用后建议在学校网站退出登录。
-
-- [下载明细表示例](course-template.csv)。每行一门课，星期可写周一至周日或 1 至 7。优先使用起止时间，只有节次时按自定义作息换算。
-- 周课表以星期分列，首列填节次，如 1-2。课程格可填写「数学/1-16周(双)/A101」。多门课挤在同一格时建议拆成明细表。整张课表未写周次时请设置默认结束周。
-- 预览中检查时间、单双周和未识别行。确认会覆盖当前课表，并关闭原校自动同步。需要保留旧课表时先导出备份。
-- 解析在本机进行。普通网页表格可直接读取，图片、画布、跨域内嵌页面和复杂合并单元格可能需要改用文件导入。旧 XLS 请另存为 XLSX。文件上限 8 MB。多校模式不提供账号后台续期。
+本项目采用[非商业使用许可](LICENSE)。允许非商业使用、修改和再分发，包括发布修改版 APK。商业用途须另获授权。第三方组件及素材按各自许可使用。

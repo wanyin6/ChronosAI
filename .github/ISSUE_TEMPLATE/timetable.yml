@@ -1,0 +1,29 @@
+name: 课表适配
+description: 提交课表格式样例或报告导入偏差。
+title: "[课表适配] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: "内容会公开。请移除学号、姓名、密码、Cookie、密钥和个人日程。安全问题请使用[私密报告](https://github.com/wanyin6/ChronosAI/security/advisories/new)。"
+  - type: textarea
+    id: detail_0
+    attributes:
+      label: 导入方式与版本
+      description: 例如 v1.2、XLSX、网页表格或粘贴文本。
+    validations:
+      required: true
+  - type: textarea
+    id: detail_1
+    attributes:
+      label: 脱敏样例
+      description: 只提供表头与一两行虚构数据。请勿上传真实课表、带参数的网址或登录页面。
+    validations:
+      required: true
+  - type: textarea
+    id: detail_2
+    attributes:
+      label: 期望识别结果
+      description: 例如周三第 3 至 4 节、双周，实际识别成了什么？
+    validations:
+      required: true

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 私密报告安全问题
+    url: https://github.com/wanyin6/ChronosAI/security/advisories/new
+    about: 涉及隐私或安全问题时请勿公开发帖。
+  - name: 使用指南
+    url: https://github.com/wanyin6/ChronosAI/blob/main/docs/guide.md
+    about: 查看安装、导入、闹钟排查与备份说明。

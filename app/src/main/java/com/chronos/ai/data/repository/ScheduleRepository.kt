@@ -74,7 +74,7 @@ class ScheduleRepository(
     /**
      * 查询日期区间内的每日课表与已有待办（供 AI 工具 get_schedule_and_tasks 调用）
      */
-    suspend fun previewGoal(goal: GoalSpec): GoalPlan {
+    suspend fun goalCalendar(goal: GoalSpec): List<DailyScheduleSnapshot> {
         val now = java.time.LocalDateTime.now()
         var date = now.toLocalDate()
         require(ChronoUnit.DAYS.between(date, goal.due) in 1L..366L) { "目标日期请选择明天至一年内" }
@@ -84,10 +84,15 @@ class ScheduleRepository(
             days += getScheduleAndTasksInRange(date.toString(), last.toString())
             date = last.plusDays(1)
         }
+        return days
+    }
+
+    suspend fun previewGoal(goal: GoalSpec): GoalPlan {
+        val days = goalCalendar(goal)
         require(days.none { day -> day.tasks.any { it.projectGroup == goal.title && it.status == TaskStatus.TODO } }) {
             "已有同名未完成项目，请先查看项目或更换目标名称"
         }
-        return GoalPlanner.plan(goal, days, now)
+        return GoalPlanner.plan(goal, days, java.time.LocalDateTime.now())
     }
 
     suspend fun getScheduleAndTasksInRange(
@@ -196,6 +201,7 @@ class ScheduleRepository(
 
     suspend fun toggleTaskDone(taskId: Long) {
         val existing = taskDao.getTaskById(taskId) ?: return
+        if (existing.status == TaskStatus.MISSED && existing.planWork != null) return
         val newStatus = if (existing.status == TaskStatus.DONE) TaskStatus.TODO else TaskStatus.DONE
         updateTask(existing.copy(status = newStatus))
     }

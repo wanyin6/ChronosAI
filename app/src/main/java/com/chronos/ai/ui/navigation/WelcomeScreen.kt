@@ -43,16 +43,14 @@ fun WelcomeScreen(container: AppContainer, notify: () -> Unit, finish: (ChronosT
                 }
                 key(step) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Row(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF48399D),Color(0xFF7562D3))), RoundedCornerShape(28.dp)).padding(20.dp),
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Text(listOf("把时间留给重要的事","让 AI 在手机上运行","从第一件小事开始")[step],
-                                Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.headlineSmall)
-                            Image(painterResource(R.drawable.neko_idle), null, Modifier.size(86.dp))
-                        }
+                        com.chronos.ai.ui.theme.Horizon(
+                            listOf("欢迎使用","本地助手","你的第一天")[step],
+                            listOf("把时间留给\n重要的事","你的手机，\n你的助手","从一件小事开始")[step],
+                            listOf("生活、学习与工作，共用一本日程。","无需密钥，模型按需下载。","计划可以随时调整。")[step],step==1)
                         when (step) {
                             0 -> {
                                 Text("备考、工作，或只是记得去取快递。没有课表也能使用全部日程功能。")
-                                Hint("设定目标", "填入截止日和剩余工作量，按日历里的空闲时间分配每天的目标。")
+                                Hint("设定目标", "说出想做到的事，比如考四级。助手会看你的日程，告诉你每天练什么。")
                                 Hint("管理轻重缓急", "把考试标成重要，取件标成次要。时间冲突时，已有安排会被保留。")
                                 Hint("先用日程也可以", "目标规划、待办和课表都能离线使用，无需账号或模型。")
                             }
@@ -78,7 +76,7 @@ fun WelcomeScreen(container: AppContainer, notify: () -> Unit, finish: (ChronosT
                                 TextButton({ finish(ChronosTab.Settings) }) { Text("其他模型与云端设置") }
                             }
                             else -> {
-                                Hint("今日 → 制定目标", "例如选择四级词汇，输入考试日期、已掌握词数和每天可用时间。预览后再加入日程。")
+                                Hint("今日 → 制定目标", "选择准备四级、汇报或面试，填写目标日期。先看每日安排，满意再保存。")
                                 Hint("今日 → ＋", "添加工作会议或取件提醒，填好时间和时长。点任务的提醒按钮设置闹钟。")
                                 OutlinedButton(notify) { Text("允许接收提醒通知") }
                                 TextButton({ finish(ChronosTab.ScheduleSettings) }) { Text("我有课表，去导入") }

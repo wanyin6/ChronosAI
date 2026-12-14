@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -772,14 +773,23 @@ private fun SettingsTab(
         mutableStateOf(uiState.config.weekendEarliestAlarmTime)
     }
     var showApiKey by remember { mutableStateOf(false) }
+    var section by rememberSaveable { mutableIntStateOf(0) }
+    val scrolling = rememberScrollState()
+    androidx.compose.runtime.LaunchedEffect(section) { scrolling.scrollTo(0) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrolling)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            listOf("助手","日程","提醒","数据").forEachIndexed { index, title ->
+                FilterChip(section==index, { section=index }, { Text(title) })
+            }
+        }
+        if (section == 0) {
         // 0. AI 引擎模式切换卡片
         Card(shape = RoundedCornerShape(16.dp)) {
             Column(
@@ -923,13 +933,15 @@ private fun SettingsTab(
             }
         }
 
-        // 1. BYOK 模型配置卡片
+        var advanced by rememberSaveable { mutableStateOf(false) }
+        if (uiState.config.useLocalModel) TextButton({ advanced = !advanced }) { Text(if (advanced) "收起高级配置" else "高级配置与自定义提示词") }
+        if (!uiState.config.useLocalModel || advanced)
         Card(shape = RoundedCornerShape(16.dp)) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("BYOK 自定义模型配置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("云端接口与提示词", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = { baseUrl = it },
@@ -1018,6 +1030,8 @@ private fun SettingsTab(
             }
         }
 
+        }
+        if (section == 1) {
         // 2. 学期第一周日期
         Card(shape = RoundedCornerShape(16.dp)) {
             Column(
@@ -1044,6 +1058,8 @@ private fun SettingsTab(
             }
         }
 
+        }
+        if (section == 2) {
         // 2.5 防打扰与闹钟规则
         Card(shape = RoundedCornerShape(16.dp)) {
             Column(
@@ -1117,7 +1133,7 @@ private fun SettingsTab(
             }
         }
 
-        WorkspaceSettings()
+
         Card(shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 com.chronos.ai.system.alarm.AlarmSettings()
@@ -1175,6 +1191,9 @@ private fun SettingsTab(
             }
         }
 
+        }
+        if (section == 3) {
+        WorkspaceSettings()
         // 4. 本地 JSON 数据备份与恢复
         Card(shape = RoundedCornerShape(16.dp)) {
             Column(
@@ -1208,6 +1227,7 @@ private fun SettingsTab(
             }
         }
 
+        }
         Text(
             text = "Chronos AI v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
             style = MaterialTheme.typography.labelSmall,

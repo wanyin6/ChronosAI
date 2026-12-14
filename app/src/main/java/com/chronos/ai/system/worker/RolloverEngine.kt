@@ -68,6 +68,8 @@ class RolloverEngine(
         val projectTasks = mutableListOf<TaskEntity>()
 
         for (task in overdueTasks) {
+            // A missing checkmark is not evidence that the work was skipped.
+            if (task.planWork != null) continue
             when (task.taskType) {
                 TaskType.HABIT -> {
                     scheduleRepository.updateTask(task.copy(status = TaskStatus.MISSED))

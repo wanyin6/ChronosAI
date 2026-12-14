@@ -62,5 +62,6 @@ data class TaskEntity(
     val updatedAt: Long = System.currentTimeMillis(),
     val durationMinutes: Int? = null,
     @androidx.room.ColumnInfo(defaultValue = "0")
-    val priorityLocked: Boolean = false
+    val priorityLocked: Boolean = false,
+    val planWork: String? = null
 )

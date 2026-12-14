@@ -78,8 +78,8 @@ fun ChronosMainScreen(container: AppContainer, requestNotifications: () -> Unit)
         lastCompletionTokens = cloudUsage.lastRequestCompletionTokens,
         lastTurnTimestamp = cloudUsage.lastTurnTimestamp
     )
-    var plan by rememberSaveable { mutableStateOf(false) }
-    if (plan) com.chronos.ai.ui.today.GoalDialog(container) { plan = false }
+    var plan by rememberSaveable { mutableStateOf<String?>(null) }
+    plan?.let { com.chronos.ai.ui.today.GoalDialog(container, it) { plan = null } }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(appConfig.apiBaseUrl, appConfig.apiKey, appConfig.useLocalModel) {
@@ -145,7 +145,7 @@ fun ChronosMainScreen(container: AppContainer, requestNotifications: () -> Unit)
                         )
                     )
                     ChatScreen(
-                        onPlan = { plan = true },
+                        onPlan = { plan = it },
                         onSetup = { navigateToTab(ChronosTab.Settings) },
                         viewModel = vm,
                         incomingShare = incomingShare,
@@ -160,7 +160,7 @@ fun ChronosMainScreen(container: AppContainer, requestNotifications: () -> Unit)
                             scheduleRepository = container.scheduleRepository
                         )
                     )
-                    TodayScreen(viewModel = vm, onPlan = { plan = true })
+                    TodayScreen(viewModel = vm, container = container, onPlan = { plan = "" })
                 }
                 listOf(ChronosTab.ScheduleSettings, ChronosTab.Settings).forEach { destination ->
                 composable(destination.route) {

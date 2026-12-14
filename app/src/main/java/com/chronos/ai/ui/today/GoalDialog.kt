@@ -43,21 +43,26 @@ private fun Field(label: String, value: String, modifier: Modifier = Modifier, s
 }
 
 @Composable
-fun GoalDialog(container: AppContainer, close: () -> Unit) {
+fun GoalDialog(container: AppContainer, initial: String, close: () -> Unit) {
     val repo = container.scheduleRepository
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var name by rememberSaveable { mutableStateOf("") }
+    val initialHints = remember(initial) { goalHints(initial, LocalDate.now()) }
+    var name by rememberSaveable { mutableStateOf(initial.take(180)) }
+    var guided by rememberSaveable { mutableStateOf(true) }
+    var level by rememberSaveable { mutableStateOf(initialHints.level ?: "一般") }
+    var focus by rememberSaveable { mutableStateOf(initialHints.focus ?: "均衡") }
+    val exam = name.contains("四级") || name.contains("cet4", true) || name.contains("cet-4", true)
     var unit by rememberSaveable { mutableStateOf("页") }
     var total by rememberSaveable { mutableStateOf("") }
     var done by rememberSaveable { mutableStateOf("0") }
     var minutes by rememberSaveable { mutableStateOf("3") }
-    var daily by rememberSaveable { mutableStateOf("60") }
-    var due by rememberSaveable { mutableStateOf(LocalDate.now().plusDays(30).toString()) }
+    var daily by rememberSaveable { mutableStateOf(initialHints.daily ?: "60") }
+    var due by rememberSaveable { mutableStateOf(initialHints.due.orEmpty()) }
     var start by rememberSaveable { mutableStateOf("19:00") }
     var end by rememberSaveable { mutableStateOf("22:00") }
     var weekdays by rememberSaveable { mutableStateOf(false) }
-    var priority by rememberSaveable { mutableStateOf(TaskPriority.NORMAL) }
+    var priority by rememberSaveable { mutableStateOf(if (exam) TaskPriority.HIGH else TaskPriority.NORMAL) }
     var preview by remember { mutableStateOf<Pair<GoalSpec, GoalPlan>?>(null) }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -73,9 +78,13 @@ fun GoalDialog(container: AppContainer, close: () -> Unit) {
             try {
                 val pair = preview
                 if (pair == null) {
+                    require(due.isNotBlank()) { "还差目标日期。请填写日期或选下方的天数。" }
                     require(name.isNotBlank() && unit.isNotBlank()) { "请填写目标名称和单位" }
-                    val spec = GoalSpec(name.trim(), unit.trim(), total.toInt(), done.toInt(), LocalDate.parse(due),
-                        LocalTime.parse(start), LocalTime.parse(end), minutes.toInt(), daily.toInt(), weekdays, priority)
+                    val strategy = if (!guided) "" else if (exam) "cet" else "guided"
+                    val spec = GoalSpec(name.trim(), unit.trim(), if (guided) 1 else total.toInt(),
+                        if (guided) 0 else done.toInt(), LocalDate.parse(due), LocalTime.parse(start), LocalTime.parse(end),
+                        if (guided) 1 else minutes.toInt(), daily.toInt(), weekdays, priority, strategy, level, focus)
+                        .let { if (strategy == "guided") it.copy(tracks = suggestExercises(container,it.title)) else it }
                     preview = spec to repo.previewGoal(spec)
                 } else {
                     val (goal, plan) = pair
@@ -106,19 +115,43 @@ fun GoalDialog(container: AppContainer, close: () -> Unit) {
                 Text(if (pair == null) "制定目标" else "每日安排", style = MaterialTheme.typography.headlineSmall)
                 if (pair == null) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("按实际进度和速度修改示例，目标日留空。备考可分词汇、听力和真题分别制定，已加入的计划会占用时间。")
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("四级词汇", "四级听力", "真题训练", "阅读", "工作报告").forEachIndexed { i, title ->
-                                AssistChip(onClick = {
-                                    name = title; unit = listOf("词","段","套","页","节")[i]; total = listOf("900","30","6","300","12")[i]
-                                    minutes = listOf("1","20","120","3","45")[i]; done = "0"
-                                    daily = if (i == 2) "120" else "60"
-                                    priority = if (i <= 2) TaskPriority.HIGH else TaskPriority.NORMAL
-                                }, label = { Text(title) })
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(guided, { guided = true }, { Text("帮我拆解目标") })
+                            FilterChip(!guided, { guided = false }, { Text("已有明确总量") })
+                        }
+                        if (guided) {
+                            com.chronos.ai.ui.theme.Horizon("目标规划", "你想做到什么？", "先看建议，满意后再加入日程。")
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("准备英语四级","工作汇报","准备面试").forEach { title ->
+                                    AssistChip({ name = title; priority = TaskPriority.HIGH }, { Text(title) })
+                                }
                             }
                         }
-                        Field("目标名称", name) { name = it }
+                        Field("想实现的目标", name) { name = it }
+                        val hints = remember(name) { goalHints(name, LocalDate.now()) }
+                        if (guided && (hints.due!=null || hints.daily!=null || hints.focus!=null || hints.level!=null)) {
+                            TextButton({
+                                hints.due?.let { due=it }
+                                hints.daily?.let { daily=it }
+                                hints.level?.let { level=it }
+                                hints.focus?.let { focus=it }
+                            }) { Text("按描述填入 · " + listOfNotNull(hints.due,hints.daily?.plus(" 分钟"),hints.level,hints.focus).joinToString(" / ")) }
+                        }
+                        if (guided && exam) {
+                            Text("目前基础 · 不确定可以先按一般安排")
+                            Options(listOf("入门","一般","熟练"),level) { level = it }
+                            Text("希望重点练什么？")
+                            Options(listOf("均衡","词汇","听力","阅读","写译"),focus) { focus = it }
+                        } else if (guided) {
+                            Text("四级、工作汇报和面试内置练习路径。其他目标需要已下载的本地模型，不会发送到云端。",style=MaterialTheme.typography.bodySmall)
+                        }
                         Field("考试或交付日期 YYYY-MM-DD", due) { due = it }
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(7L,30L,90L).forEach { n ->
+                                AssistChip({ due = LocalDate.now().plusDays(n).toString() }, { Text(n.toString()+" 天后") })
+                            }
+                        }
+                        if (!guided) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Field("总量", total, Modifier.weight(1f)) { total = it }
                             Field("已完成", done, Modifier.weight(1f)) { done = it }
@@ -126,26 +159,53 @@ fun GoalDialog(container: AppContainer, close: () -> Unit) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Field("每单位分钟", minutes, Modifier.weight(1f)) { minutes = it }
-                            Field("每天最多分钟", daily, Modifier.weight(1f)) { daily = it }
+                            }
+                        } else {
+                            Text("目标日留空，忙时减量，留出机动时间。")
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Field("可开始时间", start, Modifier.weight(1f)) { start = it }
                             Field("最晚结束", end, Modifier.weight(1f)) { end = it }
                         }
+                        Field("每天最多分钟", daily) { daily = it }
                         FilterChip(weekdays, { weekdays = !weekdays }, { Text("仅周一至周五") })
                         PriorityChooser(priority) { priority = it }
                         Text("每天安排一段连续时间，避开课程和定时待办，为未定时待办预留时间。未填时长按 30 分钟估算。优先级用于标记和排序，不挪动原日程。", style = MaterialTheme.typography.bodySmall)
                     }
                 } else {
                     val (goal, plan) = pair
-                    Text(goal.title + " · 剩余 " + (goal.total-goal.done) + goal.unit + " · " + plan.days.size + " 天")
-                    if (plan.shortage > 0) Text("时间不足，还差 " + plan.shortage + goal.unit + "。请扩大可用时段、增加每日上限或调整目标。", color = MaterialTheme.colorScheme.error)
-                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(plan.days) { d ->
-                            Card(Modifier.fillMaxWidth()) {
-                                Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(d.date + "  " + d.time)
-                                    Text(d.count.toString() + goal.unit + " · " + d.minutes + " 分钟", color = MaterialTheme.colorScheme.primary)
+                    val groups = remember(plan) { plan.days.groupBy { it.date }.toList() }
+                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        item {
+                            com.chronos.ai.ui.theme.Horizon("计划预览  /  " + groups.size + " 天", goal.title,
+                                goal.due.toString() + " 前  ·  共 " + plan.days.sumOf { it.minutes } + " 分钟")
+                            if (goal.strategy.isNotBlank()) {
+                                val totals = plan.days.groupBy { it.exercise }.entries.joinToString("   ") { (e, rows) ->
+                                    e!!.name + " " + rows.sumOf { it.count } + e.unit }
+                                Text(totals, Modifier.padding(vertical=12.dp), style=MaterialTheme.typography.bodyMedium)
+                                if (groups.size < 3 || (goal.strategy == "cet" && plan.days.none { it.exercise?.name=="限时阅读" }) ||
+                                    (goal.strategy=="guided" && plan.days.map { it.phase }.distinct().size<3)) {
+                                    Text("当前时间仅够部分练习，建议延长时段或增加可用天数。",color=MaterialTheme.colorScheme.error)
+                                }
+                            }
+                            if (plan.shortage>0) Text("时间不足，还差 " + plan.shortage + goal.unit + "。请扩大可用时段、增加每日上限或调整目标。", color=MaterialTheme.colorScheme.error)
+                        }
+                        items(groups,key={it.first}) { (date,rows) ->
+                            val minutes = rows.sumOf { it.minutes }
+                            val day = LocalDate.parse(date)
+                            Card(Modifier.fillMaxWidth(),shape=androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
+                                colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface)) {
+                                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(9.dp)) {
+                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                                        Text(day.monthValue.toString()+" 月 "+day.dayOfMonth+" 日  周"+"一二三四五六日"[day.dayOfWeek.value-1],style=MaterialTheme.typography.titleMedium)
+                                        Text(minutes.toString()+" / "+goal.dailyLimit+" 分钟",color=MaterialTheme.colorScheme.primary)
+                                    }
+                                    LinearProgressIndicator(progress={minutes.toFloat()/goal.dailyLimit},modifier=Modifier.fillMaxWidth())
+                                    rows.forEach { d ->
+                                        Text(d.time + "   " + (d.exercise?.name ?: goal.title) + "  " + d.count + (d.exercise?.unit ?: goal.unit),
+                                            style=MaterialTheme.typography.titleSmall)
+                                        d.exercise?.let { Text(d.phase+" · "+it.method,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
+                                    }
                                 }
                             }
                         }

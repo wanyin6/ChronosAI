@@ -56,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -97,7 +98,7 @@ import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TodayScreen(viewModel: TodayViewModel, onPlan: () -> Unit) {
+fun TodayScreen(viewModel: TodayViewModel, container: com.chronos.ai.di.AppContainer, onPlan: () -> Unit) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showAddDialog by remember { mutableStateOf(false) }
     var showDdlDialog by remember { mutableStateOf(false) }
@@ -134,44 +135,13 @@ fun TodayScreen(viewModel: TodayViewModel, onPlan: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = {
-                    val isToday = uiState.selectedDate == LocalDate.now()
-                    val dow = when (uiState.selectedDate.dayOfWeek) {
-                        DayOfWeek.MONDAY -> "周一"
-                        DayOfWeek.TUESDAY -> "周二"
-                        DayOfWeek.WEDNESDAY -> "周三"
-                        DayOfWeek.THURSDAY -> "周四"
-                        DayOfWeek.FRIDAY -> "周五"
-                        DayOfWeek.SATURDAY -> "周六"
-                        DayOfWeek.SUNDAY -> "周日"
-                    }
-                    Column {
-                        Text(
-                            text = if (isToday) "今天 · $dow" else "${uiState.selectedDate.monthValue}/${uiState.selectedDate.dayOfMonth} $dow",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "第 ${uiState.weekNumber} 教学周（左右滑动切日期）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    val day = uiState.selectedDate
+                    Text(day.year.toString() + " 年 " + day.monthValue + " 月",
+                        fontWeight=FontWeight.Bold, style=MaterialTheme.typography.titleLarge)
                 },
                 actions = {
                     IconButton(onClick = { showSearchDialog = true }) {
                         Icon(Icons.Default.Search, contentDescription = "搜索待办")
-                    }
-                    if (uiState.projectGroups.isNotEmpty()) {
-                        TextButton(
-                            onClick = { showProjectsDialog = true },
-                            contentPadding = PaddingValues(horizontal = 6.dp)
-                        ) {
-                            Text(
-                                text = "项目(${uiState.projectGroups.size})",
-                                color = MaterialTheme.colorScheme.secondary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
                     }
                     TextButton(
                         onClick = { showDdlDialog = true },
@@ -226,56 +196,34 @@ fun TodayScreen(viewModel: TodayViewModel, onPlan: () -> Unit) {
                     )
                 }
         ) {
-            androidx.compose.material3.FilledTonalButton(
-                onClick = onPlan, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Text("＋  制定目标计划", fontWeight = FontWeight.Bold)
-                Spacer(Modifier.weight(1f))
-                Text("按空闲时间分配  →", style = MaterialTheme.typography.labelMedium)
-            }
-            TodayProgressHeader(
-                completed = uiState.completedTasks,
-                total = uiState.totalTasks,
-                progress = uiState.progress,
-                hideCompleted = hideCompleted,
-                onToggleHideCompleted = { hideCompleted = !hideCompleted },
-                onOpenWeeklyReport = { showWeeklyReportDialog = true }
-            )
-
             val visibleItems = remember(uiState.timelineItems, hideCompleted) {
-                if (!hideCompleted) uiState.timelineItems
-                else uiState.timelineItems.filterNot {
-                    it is TimelineItem.TaskItem && it.task.status == TaskStatus.DONE
-                }
+                uiState.timelineItems.filterNot { hideCompleted && it is TimelineItem.TaskItem && it.task.status == TaskStatus.DONE }
             }
-
-            if (visibleItems.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = if (hideCompleted && uiState.completedTasks > 0) "待办已完成，享受空闲时间吧" else "这一天还没有安排",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "点右下角 ＋ 记一件小事，或用「制定目标计划」把备考、阅读和工作分到每天。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            val scroll = androidx.compose.foundation.lazy.rememberLazyListState()
+            LaunchedEffect(uiState.selectedDate) { scroll.scrollToItem(0) }
+            LazyColumn(state=scroll, modifier=Modifier.fillMaxSize(),
+                contentPadding=PaddingValues(start=16.dp,end=16.dp,bottom=98.dp),
+                verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                item("week") { WeekRail(uiState,viewModel::jumpToDate) }
+                item("overview") {
+                    Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                        DayOverview(uiState,nowTime,onPlan) { showProjectsDialog=true }
+                        PlanReview(container,uiState.allTasks,LocalDate.now())
+                    }
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                item("summary") {
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Text("日程  " + uiState.completedTasks + "/" + uiState.totalTasks,
+                            Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                        TextButton({ showWeeklyReportDialog=true }) { Text("周报") }
+                        TextButton({ hideCompleted = !hideCompleted }) { Text(if(hideCompleted) "显示全部" else "隐藏已完成") }
+                    }
+                    if (uiState.totalTasks>0) LinearProgressIndicator(progress={uiState.progress},
+                        modifier=Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(8.dp)))
+                    if (visibleItems.isEmpty()) {
+                        Text(if (hideCompleted && uiState.completedTasks>0) "已完成的任务已隐藏" else "点右下角 ＋ 添加待办，或制定一个长期目标。",Modifier.padding(vertical=12.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
                     items(
                         items = visibleItems,
                         key = { item ->
@@ -325,7 +273,6 @@ fun TodayScreen(viewModel: TodayViewModel, onPlan: () -> Unit) {
                             )
                         }
                     }
-                }
             }
         }
     }
@@ -431,72 +378,6 @@ fun TodayScreen(viewModel: TodayViewModel, onPlan: () -> Unit) {
 }
 
 @Composable
-private fun TodayProgressHeader(
-    completed: Int,
-    total: Int,
-    progress: Float,
-    hideCompleted: Boolean,
-    onToggleHideCompleted: () -> Unit,
-    onOpenWeeklyReport: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (total == 0) "每日进度" else "还有 ${total - completed} 项",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(
-                        onClick = onOpenWeeklyReport,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                        modifier = Modifier.height(26.dp)
-                    ) {
-                        Text("周报", style = MaterialTheme.typography.labelSmall)
-                    }
-                    TextButton(
-                        onClick = onToggleHideCompleted,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                        modifier = Modifier.height(26.dp)
-                    ) {
-                        Text(
-                            text = if (hideCompleted) "显示全部" else "隐藏已完成",
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = "$completed / $total",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp),
-                trackColor = MaterialTheme.colorScheme.surface
-            )
-        }
-    }
-}
-
-@Composable
 private fun CourseTimelineCard(
     course: CourseEntity,
     isToday: Boolean,
@@ -521,7 +402,7 @@ private fun CourseTimelineCard(
             .clickable { onClick() },
         colors = CardDefaults.cardColors(containerColor = bgColor),
         border = if (isOngoing) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-        shape = RoundedCornerShape(14.dp)
+        shape = RoundedCornerShape(20.dp)
     ) {
         Row(
             modifier = Modifier
@@ -624,6 +505,7 @@ private fun TaskTimelineCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
+                enabled = !(isMissed && task.planWork != null),
                 onClick = onToggleDone,
                 modifier = Modifier.size(32.dp)
             ) {
@@ -719,7 +601,7 @@ private fun TaskTimelineCard(
                     }
 
                     if (isMissed) {
-                        TagBadge(text = "已作废", color = Color.Gray)
+                        TagBadge(text = if (task.planWork != null) "已回顾" else "已作废", color = Color.Gray)
                     }
 
                     task.deadline?.let { ddl ->
@@ -1163,11 +1045,11 @@ private fun ProjectGroupsOverviewDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("项目组批量管理 (${groups.size})") },
+        title = { Text("我的项目 (${groups.size})") },
         text = {
             if (groups.isEmpty()) {
                 Text(
-                    text = "当前没有归属项目组的任务",
+                    text = "在今日点「制定目标」，加入日程后就能在这里跟踪进度。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1177,7 +1059,7 @@ private fun ProjectGroupsOverviewDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(groups, key = { it.name }) { group ->
-                        val progress = if (group.total == 0) 0f else group.done.toFloat() / group.total.toFloat()
+                        val progress = group.weightedProgress ?: if (group.total == 0) 0f else group.done.toFloat() / group.total.toFloat()
                         Card(
                             colors = CardDefaults.cardColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
@@ -1204,11 +1086,12 @@ private fun ProjectGroupsOverviewDialog(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${group.done}/${group.total} 完成",
+                                        text = if (group.units.isNotEmpty()) "待办 ${group.todo}" else "${group.done}/${group.total} 完成",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 }
+                                if (group.units.isNotEmpty()) Text(group.units, style=MaterialTheme.typography.bodySmall)
                                 LinearProgressIndicator(
                                     progress = { progress },
                                     modifier = Modifier
@@ -1219,7 +1102,7 @@ private fun ProjectGroupsOverviewDialog(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.End
                                 ) {
-                                    if (group.todo > 0) {
+                                    if (group.todo > 0 && group.units.isEmpty()) {
                                         TextButton(
                                             onClick = { onPostponeGroup(group.name) },
                                             contentPadding = PaddingValues(horizontal = 8.dp)

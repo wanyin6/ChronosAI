@@ -48,7 +48,9 @@ data class ProjectGroupSummary(
     val name: String,
     val total: Int,
     val done: Int,
-    val todo: Int
+    val todo: Int,
+    val units: String = "",
+    val weightedProgress: Float? = null
 )
 
 data class WeeklyReportSummary(
@@ -106,7 +108,10 @@ class TodayViewModel(
                     .filter { !it.projectGroup.isNullOrBlank() }
                     .groupBy { it.projectGroup!!.trim() }
                     .map { (name, items) ->
+                        val summary = com.chronos.ai.data.repository.workSummary(items)
                         ProjectGroupSummary(
+                            units = summary.text,
+                            weightedProgress = summary.fraction,
                             name = name,
                             total = items.size,
                             done = items.count { it.status == TaskStatus.DONE },

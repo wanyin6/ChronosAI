@@ -108,7 +108,7 @@ import java.time.format.DateTimeFormatter
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
-    onPlan: () -> Unit,
+    onPlan: (String) -> Unit,
     onSetup: () -> Unit,
     viewModel: ChatViewModel,
     incomingShare: SharedIncomingPayload? = null,
@@ -176,9 +176,9 @@ fun ChatScreen(
                             Text("Chronos AI 助手", style = MaterialTheme.typography.titleMedium)
                             Text(
                                 if (isActivityMode) {
-                                    "活动冲突评估模式 · 只查课表与固定日程，不入库"
+                                    "只检查冲突，不添加任务"
                                 } else {
-                                    "直接粘贴通知、课业或口语指令，自动排期落库"
+                                    "粘贴通知或写下待办"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -272,7 +272,9 @@ fun ChatScreen(
                 }
             }
             HorizontalDivider(thickness = 0.5.dp)
-            if (uiState.local) {
+            if (inputText.isNotBlank() && listOf("四级","备考","计划","目标","汇报","学会","准备").any { it in inputText }) {
+                TextButton(onClick = { onPlan(inputText) }, modifier = Modifier.fillMaxWidth()) { Text("用这段话制定每日计划  →") }
+            } else if (uiState.local) {
                 TextButton(onClick = onSetup, modifier = Modifier.fillMaxWidth()) { Text("本地助手  ·  模型与下载设置") }
             } else Row(
                 modifier = Modifier
@@ -320,7 +322,7 @@ fun ChatScreen(
 
             if (uiState.messages.isEmpty()) {
                 EmptyChatGuide(
-                    onPlan = onPlan, onSetup = onSetup,
+                    onPlan = { onPlan(inputText) }, onSetup = onSetup,
                     mode = uiState.chatMode,
                     modifier = Modifier.weight(1f),
                     onQuickPrompt = { prompt ->
@@ -714,36 +716,15 @@ private fun EmptyChatGuide(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = if (isActivityMode) Icons.Default.EventAvailable else Icons.Default.AutoAwesome,
-            contentDescription = null,
-            modifier = Modifier.size(48.dp),
-            tint = if (isActivityMode) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
-        )
+        com.chronos.ai.ui.theme.Horizon(
+            if (isActivityMode) "时间检查" else "日程助手",
+            if (isActivityMode) "这段时间有空吗？" else "今天想安排什么？",
+            if (isActivityMode) "粘贴活动通知，只检查时间冲突。" else "发一段通知，或告诉我一件待办。",true)
         Spacer(Modifier.height(12.dp))
-        Text(
-            text = if (isActivityMode) {
-                "发活动通知，AI 帮你判断是否冲突"
-            } else {
-                "今天想安排什么？"
-            },
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = if (isActivityMode) {
-                "粘贴群活动通知或截图，AI 会核对你的课表和固定时间日程（全天弹性待办不冲突），只给结论不加任务。"
-            } else {
-                "粘贴会议通知，或写下要做的事。只想拆分一个长期目标？无需下载模型就能开始。"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(20.dp))
-
-        androidx.compose.material3.FilledTonalButton(onClick = onPlan) { Text("制定目标计划") }
-        TextButton(onClick = onSetup) { Text("配置 AI 助手") }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            androidx.compose.material3.FilledTonalButton(onClick = onPlan) { Text("制定目标") }
+            TextButton(onClick = onSetup) { Text("配置助手") }
+        }
         val samples = if (isActivityMode) {
             listOf(
                 "下周一14:30在报告厅有创新创业讲座，帮我看看能不能参加",
@@ -752,9 +733,9 @@ private fun EmptyChatGuide(
             )
         } else {
             listOf(
-                "下周五晚上10点前要交软件工程实验报告，帮我避开课表拆成3天完成",
+                "我想准备英语四级，帮我制定计划",
                 "明天下午四点提醒我去取快递",
-                "看看我明后天有什么课和待办，顺便把明天下午的实验课前15分钟定个闹钟"
+                "帮我看看明天的课程和会议"
             )
         }
         samples.forEach { sample ->

@@ -1,5 +1,14 @@
 # 版本记录
 
+## [v1.4](https://github.com/wanyin6/ChronosAI/releases/tag/v1.4) · 本地助手提速
+
+正式版 · versionCode 19 · [比较 v1.3 与 v1.4](https://github.com/wanyin6/ChronosAI/compare/v1.3...v1.4)
+
+- 新增约 491 MB 的 Qwen2.5 0.5B 极速版，首次引导可直接选择极速版或均衡版。已有选择保留。
+- 本地推理接入 llama.cpp，显示加载和输入处理进度，支持流式回复和停止生成。
+- 问候、今明日安排直接回复。极速版对明确的单条提醒直接解析时间，重复提醒会提示，其他建议不会自动写入日程。
+- 增加极速版模型下载完整性校验，改进排期格式和时间检查。
+
 ## [v1.3](https://github.com/wanyin6/ChronosAI/releases/tag/v1.3) · 每日目标规划
 
 正式版 · versionCode 18 · [比较 v1.2 与 v1.3](https://github.com/wanyin6/ChronosAI/compare/v1.2...v1.3)

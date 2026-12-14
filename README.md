@@ -10,7 +10,7 @@
 [![Android CI](https://github.com/wanyin6/ChronosAI/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/wanyin6/ChronosAI/actions/workflows/android.yml)
 [![非商业使用](https://img.shields.io/badge/License-Noncommercial-6751a4)](LICENSE)
 
-### [下载 Android 版 v1.3 · 正式版](https://github.com/wanyin6/ChronosAI/releases/download/v1.3/ChronosAI-v1.3-release.apk)
+### [下载 Android 版 v1.4 · 正式版](https://github.com/wanyin6/ChronosAI/releases/download/v1.4/ChronosAI-v1.4-release.apk)
 
 [版本记录](CHANGELOG.md)　·　[课表模板](course-template.csv)　·　[使用指南](docs/guide.md)　·　[反馈问题](https://github.com/wanyin6/ChronosAI/issues/new/choose)
 
@@ -18,9 +18,15 @@
 
 ## 第一次使用
 
-1. **安装**　下载上方的 `-release.apk`。Android 8.0 及以上可用，普通提醒无需 Root。已安装 GitHub 签名版 v1.1 或 v1.2 的用户可以覆盖升级。独立体验版需要手动迁移数据。[开发版迁移与签名核验](docs/guide.md#安装与升级)
+1. **安装**　下载上方的 `-release.apk`。Android 8.0 及以上可用，普通提醒无需 Root。已安装 GitHub 签名版 v1.1、v1.2 或 v1.3 的用户可以覆盖升级。独立体验版需要手动迁移数据。[开发版迁移与签名核验](docs/guide.md#安装与升级)
 2. **导入课表**　在「设置 → 日程」核对开学日期，进入「课表导入 → 多校通用」，设置本校作息，选择 XLSX、CSV、TSV 或粘贴整张表。确认会替换现有课表，请先备份。
 3. **检查提醒**　开启通知，检查精确闹钟和全屏提醒权限。先锁屏测试一次，再用于考试或重要截止日。
+
+## 本地助手
+
+首次使用可选约 491 MB 的 Qwen2.5 0.5B 极速版，或约 1.12 GB 的 1.5B 均衡版。升级后可在设置中切换。下载、加载和输入处理分别显示进度，回复边生成边显示，可随时停止。
+
+极速版适合短问答。发送「明天下午三点提醒我取快递」可直接添加明确提醒。其他回答仅供参考，复杂目标请用「今日 → 制定目标」。[使用范围与提醒说明](docs/guide.md#本地助手)
 
 ## 你可以这样用
 

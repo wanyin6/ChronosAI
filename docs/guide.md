@@ -1,12 +1,12 @@
 # Chronos AI 使用指南
 
-[返回首页](../README.md) · [下载 v1.3](https://github.com/wanyin6/ChronosAI/releases/tag/v1.3)
+[返回首页](../README.md) · [下载 v1.4](https://github.com/wanyin6/ChronosAI/releases/tag/v1.4)
 
 ## 安装与升级
 
-在发布页的 Assets 下选择 `ChronosAI-v1.3-release.apk`。Source code 是源码压缩包。首次安装时，Android 可能要求为下载文件的浏览器或文件管理器开启安装权限。
+在发布页的 Assets 下选择 `ChronosAI-v1.4-release.apk`。Source code 是源码压缩包。首次安装时，Android 可能要求为下载文件的浏览器或文件管理器开启安装权限。
 
-公开签名版 v1.1、v1.2 可覆盖升级到 v1.3。建议先备份。
+公开签名版 v1.1、v1.2、v1.3 可覆盖升级到 v1.4。建议先备份。
 
 **体验版用户**　正式版与「Chronos 体验版」使用不同包名，数据不会自动合并。若要迁移，请在体验版「设置 → 数据」导出 JSON，先备份正式版，再在正式版恢复。恢复会替换现有数据。请在核实任务、课表和提醒之前保留原应用。
 
@@ -14,11 +14,20 @@
 
 | 核验项目 | SHA-256 |
 | --- | --- |
+| v1.4 发布 APK | `a2aca9d72176e672e240cda72ae341ded9aab9c12655cc9a3c0e4b4e3df87ef0` |
 | v1.3 发布 APK | `caa6779c463f135335abd79e359c6c953bc096468321a933d66b1c0574ccd3d7` |
 | v1.2 发布 APK | `b531a359e4a990e0500f79685c7f9b9638ef68a42cc46a3464570cef1f665411` |
-| v1.1 至 v1.3 发布签名证书 | `4bc38d8858a3b48a6b2e2056e5a1cdd77c39e4fcec747af5990cd1d9868ba28c` |
+| v1.1 至 v1.4 发布签名证书 | `4bc38d8858a3b48a6b2e2056e5a1cdd77c39e4fcec747af5990cd1d9868ba28c` |
 
-Windows 可用 `Get-FileHash .\ChronosAI-v1.3-release.apk` 核对文件。已安装 Android SDK Build Tools 的用户可用 `apksigner verify --print-certs ChronosAI-v1.3-release.apk` 核对证书。
+Windows 可用 `Get-FileHash .\ChronosAI-v1.4-release.apk` 核对文件。已安装 Android SDK Build Tools 的用户可用 `apksigner verify --print-certs ChronosAI-v1.4-release.apk` 核对证书。
+
+## 本地助手
+
+首次启动可选极速版或均衡版。升级后想试用小模型，可在设置中下载并选用「极速 · Qwen2.5 0.5B」。模型另行下载，建议使用 Wi-Fi。问候、查询今天和明天的安排无需启动模型。
+
+- 极速版支持单条明确提醒，例如「明天下午三点提醒我拿快递」。请注明今天、明天或后天，并指定上午、下午等时段或使用 24 小时制。请检查任务卡和免打扰时段对实际提醒时间的影响。
+- 极速版的自由问答只提供建议。复杂任务可用「今日 → 制定目标」，也可切换到均衡版处理更长的通知。请核对生成的日期和时间。
+- 首次推理会显示加载和输入处理进度，生成时可停止等待。模型已在内存中时会跳过加载。实际速度取决于设备和输入长度。
 
 ## 多校课表导入
 

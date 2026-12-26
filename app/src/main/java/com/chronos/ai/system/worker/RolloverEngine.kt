@@ -21,8 +21,101 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+internal data class ValidatedReschedule(
+    val date: LocalDate,
+    val time: String?
+)
+
+/**
+ * Strictly validates model-produced dates so a malformed response cannot move work
+ * into the past or silently fall back to today.
+ */
+internal fun validateReschedule(
+    aiPlans: List<RescheduleCandidate>?,
+    tasks: List<TaskEntity>,
+    today: LocalDate
+): Map<Long, ValidatedReschedule>? {
+    if (aiPlans == null) return null
+    val taskIds = tasks.map { it.id }.toSet()
+    val maxDate = today.plusDays(4)
+    val seen = mutableSetOf<Long>()
+    val result = linkedMapOf<Long, ValidatedReschedule>()
+    for (plan in aiPlans) {
+        if (plan.taskId !in taskIds || !seen.add(plan.taskId)) continue
+        val date = runCatching { LocalDate.parse(plan.newScheduledDate.trim()) }.getOrNull() ?: continue
+        if (date.isBefore(today) || date.isAfter(maxDate)) continue
+        val task = tasks.first { it.id == plan.taskId }
+        val deadlineDate = task.deadline?.let {
+            Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate()
+        }
+        if (deadlineDate != null && date.isAfter(deadlineDate)) continue
+        val rawTime = plan.newScheduledTime?.trim()
+        val time = rawTime?.takeIf { it.isNotEmpty() }?.let { raw ->
+            runCatching { LocalTime.parse(raw).toString() }.getOrNull()
+        }
+        if (!rawTime.isNullOrEmpty() && time == null) continue
+        result[plan.taskId] = ValidatedReschedule(date, time)
+    }
+    // A partial answer is not allowed to silently push omitted tasks onto today.
+    return result.takeIf { it.size == tasks.size }
+}
+
+internal data class RescheduleCandidate(
+    val taskId: Long,
+    val newScheduledDate: String,
+    val newScheduledTime: String? = null
+)
+
+/**
+ * Offline fallback used when the model is unavailable or its plan is rejected.
+ * Two tasks are placed on each day, while an overdue deadline can never move a
+ * task back into the past.
+ */
+internal fun offlineRescheduleDate(task: TaskEntity, today: LocalDate, index: Int): LocalDate {
+    val candidate = today.plusDays((index / 2).toLong())
+    val deadlineDate = task.deadline?.let {
+        Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate()
+    }
+    return if (deadlineDate != null && !deadlineDate.isBefore(today) && candidate.isAfter(deadlineDate)) {
+        deadlineDate
+    } else {
+        candidate
+    }
+}
+
+/**
+ * Keeps the offline promise "at most two tasks per day" even when an earlier
+ * task has a nearer deadline that clamps its target date. Without this
+ * occupancy-aware planner, tasks 2 and 3 could both land on the same day.
+ */
+internal fun offlineRescheduleDates(
+    tasks: List<TaskEntity>,
+    today: LocalDate
+): Map<Long, LocalDate> {
+    val occupiedPerDay = mutableMapOf<LocalDate, Int>()
+    val result = linkedMapOf<Long, LocalDate>()
+    tasks.forEachIndexed { index, task ->
+        val ideal = offlineRescheduleDate(task, today, index)
+        val deadlineDate = task.deadline?.let {
+            Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate()
+        }
+        val latest = deadlineDate?.takeIf { !it.isBefore(today) }
+        var target = if (latest != null && ideal.isAfter(latest)) latest else ideal
+        // Find the next vacancy up to the deadline. If there is no vacancy at
+        // all, keep the deadline date so the UI can show the workload honestly
+        // rather than silently changing the user's deadline.
+        while ((occupiedPerDay[target] ?: 0) >= 2 && (latest == null || target.isBefore(latest))) {
+            target = target.plusDays(1)
+        }
+        occupiedPerDay[target] = (occupiedPerDay[target] ?: 0) + 1
+        result[task.id] = target
+    }
+    return result
+}
 
 @Serializable
 private data class AiReschedulePlanItem(
@@ -173,8 +266,12 @@ class RolloverEngine(
                 runCatching { json.decodeFromString<List<AiReschedulePlanItem>>(rawJson) }.getOrNull()
             }
 
-        val planById = aiPlans.orEmpty().associateBy { it.taskId }
-        val sortedTasks = if (aiPlans == null) {
+        val validatedPlans = validateReschedule(
+            aiPlans?.map { RescheduleCandidate(it.taskId, it.newScheduledDate, it.newScheduledTime) },
+            projectTasks,
+            today
+        )
+        val sortedTasks = if (validatedPlans == null) {
             projectTasks.sortedWith(
                 compareBy<TaskEntity>(
                     { it.deadline ?: Long.MAX_VALUE },
@@ -185,35 +282,47 @@ class RolloverEngine(
             projectTasks
         }
         val updatedIds = mutableListOf<Long>()
+        val newSnapshots = mutableListOf<TaskEntity>()
 
+        // Planner sorting is only used by the offline fallback. Keep the
+        // model's own order when a complete validated plan is available.
+        val offlineDates = if (validatedPlans == null) {
+            offlineRescheduleDates(sortedTasks, today)
+        } else {
+            emptyMap()
+        }
         sortedTasks.forEachIndexed { index, task ->
-            val plan = planById[task.id]
-            val newDate = if (aiPlans != null) {
-                plan?.newScheduledDate?.takeIf { it.length >= 10 } ?: todayIso
+            val plan = validatedPlans?.get(task.id)
+            if (validatedPlans != null && plan == null) return@forEachIndexed
+            val newDate = if (plan != null) {
+                plan.date.toString()
             } else {
-                // 离线降级：每日最多顺延 2 项，其余平滑分配到未来几天，避免当天堆爆
-                today.plusDays((index / 2).toLong()).toString()
+                // 离线降级：每日最多顺延 2 项，过去截止日不能把任务重新写回过去。
+                offlineDates[task.id]?.toString()
+                    ?: offlineRescheduleDate(task, today, index).toString()
             }
-            val newTime = plan?.newScheduledTime?.takeIf { it.isNotBlank() } ?: task.scheduledTime
-            scheduleRepository.updateTask(
-                task.copy(
-                    scheduledDate = newDate,
-                    scheduledTime = newTime
-                )
+            val newTime = plan?.time ?: task.scheduledTime
+            val updated = task.copy(
+                scheduledDate = newDate,
+                scheduledTime = newTime
             )
+            scheduleRepository.updateTask(updated)
             updatedIds.add(task.id)
+            newSnapshots.add(updated)
         }
 
-        val summaryText = if (aiPlans != null) {
+        val summaryText = if (validatedPlans != null) {
             "检测到昨日有 ${projectTasks.size} 项未完成项目任务，AI 已结合未来 5 天课表空档为你平滑微调排期。"
         } else {
             "检测到昨日有 ${projectTasks.size} 项未完成项目任务，已按每天最多 2 项平滑顺延至今日及后续空档（未配置 AI 或网络不可用）。"
         }
 
+        if (updatedIds.isEmpty()) return 0
         val payload = RolloverSummaryCardPayload(
             summaryText = summaryText,
             previousSnapshots = projectTasks,
-            affectedTaskIds = updatedIds
+            affectedTaskIds = updatedIds,
+            newSnapshots = newSnapshots
         )
         chatMessageDao.insert(
             ChatMessageEntity(

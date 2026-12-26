@@ -8,11 +8,16 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import com.chronos.ai.data.local.security.SchoolCredentialStore
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
+import com.chronos.ai.data.remote.requireSecureCloudUrl
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "chronos_settings")
 
@@ -62,10 +67,54 @@ data class AppConfig(
  * 基于 Jetpack DataStore 的本地配置存储
  */
 class AppPreferences(private val context: Context) {
+    private val secretStore by lazy { SchoolCredentialStore(context) }
+
+    private fun readSecret(
+        prefs: Preferences,
+        encryptedKey: Preferences.Key<String>,
+        legacyKey: Preferences.Key<String>
+    ): String {
+        val encrypted = prefs[encryptedKey]
+        if (!encrypted.isNullOrBlank()) {
+            secretStore.decryptSecret(encrypted)?.let { return it }
+        }
+        return prefs[legacyKey].orEmpty()
+    }
+
+    /**
+     * One-way, non-destructive migration of old plaintext settings. Call from an IO coroutine.
+     * It never overwrites a credential saved by a newer version and retains the legacy value
+     * when Android Keystore is temporarily unavailable.
+     */
+    suspend fun migrateLegacySecrets() {
+        val snapshot = context.dataStore.data.first()
+        val rawKey = snapshot[Keys.API_KEY]?.trim().orEmpty()
+        val rawCookie = snapshot[Keys.SCHOOL_COOKIE]?.trim().orEmpty()
+        if (rawKey.isBlank() && rawCookie.isBlank()) return
+        val (encryptedKey, encryptedCookie) = withContext(Dispatchers.IO) {
+            rawKey.takeIf { it.isNotBlank() }?.let(secretStore::encryptSecret) to
+                rawCookie.takeIf { it.isNotBlank() }?.let(secretStore::encryptSecret)
+        }
+        if ((rawKey.isNotBlank() && encryptedKey == null) ||
+            (rawCookie.isNotBlank() && encryptedCookie == null)) return
+        context.dataStore.edit { prefs ->
+            if (encryptedKey != null && prefs[Keys.API_KEY_ENC].isNullOrBlank() &&
+                prefs[Keys.API_KEY]?.trim() == rawKey) {
+                prefs[Keys.API_KEY_ENC] = encryptedKey
+                prefs.remove(Keys.API_KEY)
+            }
+            if (encryptedCookie != null && prefs[Keys.SCHOOL_COOKIE_ENC].isNullOrBlank() &&
+                prefs[Keys.SCHOOL_COOKIE]?.trim() == rawCookie) {
+                prefs[Keys.SCHOOL_COOKIE_ENC] = encryptedCookie
+                prefs.remove(Keys.SCHOOL_COOKIE)
+            }
+        }
+    }
 
     private object Keys {
         val API_BASE_URL = stringPreferencesKey("api_base_url")
         val API_KEY = stringPreferencesKey("api_key")
+        val API_KEY_ENC = stringPreferencesKey("api_key_enc")
         val MODEL_NAME = stringPreferencesKey("model_name")
         val CUSTOM_SYSTEM_PROMPT = stringPreferencesKey("custom_system_prompt")
         val SEMESTER_START_DATE = stringPreferencesKey("semester_start_date")
@@ -73,6 +122,7 @@ class AppPreferences(private val context: Context) {
         val LAST_ROLLOVER_DATE = stringPreferencesKey("last_rollover_date")
         val SCHOOL_PORTAL_URL = stringPreferencesKey("school_portal_url")
         val SCHOOL_COOKIE = stringPreferencesKey("school_cookie")
+        val SCHOOL_COOKIE_ENC = stringPreferencesKey("school_cookie_enc")
         val COURSE_SCHEDULE_URL = stringPreferencesKey("course_schedule_url")
         val AUTO_SYNC_COURSES_ENABLED = booleanPreferencesKey("auto_sync_courses_enabled")
         val LAST_COURSE_SYNC_INFO = stringPreferencesKey("last_course_sync_info")
@@ -87,9 +137,11 @@ class AppPreferences(private val context: Context) {
     }
 
     val configFlow: Flow<AppConfig> = context.dataStore.data.map { prefs ->
+        val apiKeyValue = readSecret(prefs, Keys.API_KEY_ENC, Keys.API_KEY)
+        val cookieValue = readSecret(prefs, Keys.SCHOOL_COOKIE_ENC, Keys.SCHOOL_COOKIE)
         AppConfig(
             apiBaseUrl = prefs[Keys.API_BASE_URL]?.takeIf { it.isNotBlank() } ?: AppConfig.DEFAULT_BASE_URL,
-            apiKey = prefs[Keys.API_KEY] ?: "",
+            apiKey = apiKeyValue,
             modelName = prefs[Keys.MODEL_NAME]?.takeIf { it.isNotBlank() } ?: AppConfig.DEFAULT_MODEL,
             customSystemPrompt = prefs[Keys.CUSTOM_SYSTEM_PROMPT] ?: "",
             semesterStartDate = prefs[Keys.SEMESTER_START_DATE]?.takeIf { it.isNotBlank() }
@@ -97,12 +149,12 @@ class AppPreferences(private val context: Context) {
             rootKeepAliveEnabled = prefs[Keys.ROOT_KEEP_ALIVE_ENABLED] ?: false,
             lastRolloverDate = prefs[Keys.LAST_ROLLOVER_DATE] ?: "",
             schoolPortalUrl = prefs[Keys.SCHOOL_PORTAL_URL] ?: "",
-            schoolCookie = prefs[Keys.SCHOOL_COOKIE] ?: "",
+            schoolCookie = cookieValue,
             courseScheduleUrl = prefs[Keys.COURSE_SCHEDULE_URL]?.takeIf { it.isNotBlank() }
                 ?: AppConfig.DEFAULT_COURSE_SCHEDULE_URL,
             autoSyncCoursesEnabled = prefs[Keys.AUTO_SYNC_COURSES_ENABLED] ?: true,
             lastCourseSyncInfo = prefs[Keys.LAST_COURSE_SYNC_INFO] ?: "",
-            useLocalModel = prefs[Keys.USE_LOCAL_MODEL] ?: prefs[Keys.API_KEY].isNullOrBlank(),
+            useLocalModel = prefs[Keys.USE_LOCAL_MODEL] ?: apiKeyValue.isBlank(),
             selectedLocalModelId = prefs[Keys.SELECTED_LOCAL_MODEL_ID]?.takeIf { it.isNotBlank() }
                 ?: com.chronos.ai.ai.local.FAST_MODEL,
             webSearchEnabled = prefs[Keys.WEB_SEARCH_ENABLED] ?: false,
@@ -113,7 +165,7 @@ class AppPreferences(private val context: Context) {
             dailyBriefingEnabled = prefs[Keys.DAILY_BRIEFING_ENABLED] ?: true,
             lastDailyBriefingDate = prefs[Keys.LAST_DAILY_BRIEFING_DATE] ?: ""
         )
-    }
+    }.flowOn(Dispatchers.IO)
 
     suspend fun getConfig(): AppConfig = configFlow.first()
 
@@ -123,9 +175,21 @@ class AppPreferences(private val context: Context) {
         modelName: String,
         customSystemPrompt: String
     ) {
+        val cleanUrl = requireSecureCloudUrl(baseUrl)
+        val cleanKey = apiKey.trim()
+        val encrypted = if (cleanKey.isBlank()) null else {
+            withContext(Dispatchers.IO) { secretStore.encryptSecret(cleanKey) }
+                ?: throw IllegalStateException("系统安全存储暂时不可用，API Key 未保存")
+        }
         context.dataStore.edit { prefs ->
-            prefs[Keys.API_BASE_URL] = baseUrl.trim()
-            prefs[Keys.API_KEY] = apiKey.trim()
+            prefs[Keys.API_BASE_URL] = cleanUrl
+            if (encrypted == null) {
+                prefs.remove(Keys.API_KEY_ENC)
+                prefs.remove(Keys.API_KEY)
+            } else {
+                prefs[Keys.API_KEY_ENC] = encrypted
+                prefs.remove(Keys.API_KEY)
+            }
             prefs[Keys.MODEL_NAME] = modelName.trim()
             prefs[Keys.CUSTOM_SYSTEM_PROMPT] = customSystemPrompt.trim()
         }
@@ -156,9 +220,15 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun saveSchoolSession(cookie: String, scheduleUrl: String? = null) {
+        val cleanCookie = cookie.trim()
+        val encrypted = if (cleanCookie.isBlank()) null else {
+            withContext(Dispatchers.IO) { secretStore.encryptSecret(cleanCookie) }
+                ?: throw IllegalStateException("系统安全存储暂时不可用，教务 Cookie 未保存")
+        }
         context.dataStore.edit { prefs ->
-            if (cookie.isNotBlank()) {
-                prefs[Keys.SCHOOL_COOKIE] = cookie.trim()
+            if (encrypted != null) {
+                prefs[Keys.SCHOOL_COOKIE_ENC] = encrypted
+                prefs.remove(Keys.SCHOOL_COOKIE)
             }
             if (!scheduleUrl.isNullOrBlank()) {
                 prefs[Keys.COURSE_SCHEDULE_URL] = scheduleUrl.trim()

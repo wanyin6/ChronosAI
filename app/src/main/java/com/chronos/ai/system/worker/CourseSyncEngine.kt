@@ -69,7 +69,10 @@ class CourseSyncEngine(
                 loginRes.exceptionOrNull() ?: IllegalStateException("教务登录失败")
             )
         }
-        schoolCredentialStore?.saveCredentials(cleanId, password)
+        val saved = schoolCredentialStore?.saveCredentials(cleanId, password) ?: false
+        if (!saved) {
+            return@withContext Result.failure(IllegalStateException("登录成功，但系统安全存储不可用，账号未保存"))
+        }
         val syncRes = syncCoursesNow(isAuto = false)
         syncRes.fold(
             onSuccess = { Result.success("已本地加密保存并同步成功：$it") },
@@ -86,7 +89,8 @@ class CourseSyncEngine(
         password: String
     ): Result<String> = withContext(Dispatchers.IO) {
         val config = appPreferences.getConfig()
-        val origin = resolveOrigin(config.courseScheduleUrl)
+        val origin = resolveOriginOrNull(config.courseScheduleUrl)
+            ?: return@withContext Result.failure(IllegalArgumentException("教务网址必须使用 HTTPS"))
         val loginUrl = "$origin/jwglxt/xtgl/login_slogin.html"
         val pubKeyUrl = "$origin/jwglxt/xtgl/login_getPublicKey.html"
 
@@ -203,6 +207,7 @@ class CourseSyncEngine(
             "$origin${if (redirectLocation!!.startsWith("/")) "" else "/"}$redirectLocation"
         }
         runCatching {
+            require(com.chronos.ai.data.local.security.isSchoolUrl(followUrl))
             val followReq = Request.Builder()
                 .url(followUrl)
                 .header("User-Agent", MOBILE_UA)
@@ -223,6 +228,8 @@ class CourseSyncEngine(
         if (isAuto && !config.autoSyncCoursesEnabled) {
             return@withContext Result.success("自动同步已关闭")
         }
+        val safeOrigin = resolveOriginOrNull(config.courseScheduleUrl)
+            ?: return@withContext Result.failure(IllegalArgumentException("教务网址必须使用 HTTPS，请重新填写学校入口"))
 
         var latestCookie = config.schoolCookie
         val savedCreds = schoolCredentialStore?.loadCredentials()
@@ -241,6 +248,9 @@ class CourseSyncEngine(
         }
 
         val targetUrl = config.courseScheduleUrl
+        if (!targetUrl.startsWith("$safeOrigin/", ignoreCase = true)) {
+            return@withContext Result.failure(IllegalArgumentException("教务网址主机与登录入口不一致"))
+        }
         var pageFetch = fetchSchedulePage(targetUrl, latestCookie).getOrElse { err ->
             val msg = "教务网络请求失败：${err.message}"
             appPreferences.setLastCourseSyncInfo("${nowLabel()} 失败：$msg")
@@ -378,10 +388,10 @@ class CourseSyncEngine(
         )
     }
 
-    private fun resolveOrigin(url: String): String {
-        val httpUrl = url.toHttpUrlOrNull() ?: return "https://zfjw.fjlzy.com"
-        val defaultPort = (httpUrl.scheme == "https" && httpUrl.port == 443) ||
-            (httpUrl.scheme == "http" && httpUrl.port == 80)
+    private fun resolveOriginOrNull(url: String): String? {
+        val httpUrl = url.toHttpUrlOrNull() ?: return null
+        if (!httpUrl.isHttps || !httpUrl.username.isEmpty() || !httpUrl.password.isEmpty()) return null
+        val defaultPort = httpUrl.port == 443
         return if (defaultPort) {
             "${httpUrl.scheme}://${httpUrl.host}"
         } else {
@@ -414,6 +424,9 @@ class CourseSyncEngine(
         }
         val httpUrl = currentUrl.toHttpUrlOrNull()
             ?: return@withContext Result.failure(IllegalArgumentException("无效的教务网址"))
+        if (!httpUrl.isHttps) {
+            return@withContext Result.failure(IllegalArgumentException("教务网址必须使用 HTTPS"))
+        }
         val origin = "${httpUrl.scheme}://${httpUrl.host}:${httpUrl.port}"
         val refererUrl = "$origin/jwglxt/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N253508&layout=default"
 

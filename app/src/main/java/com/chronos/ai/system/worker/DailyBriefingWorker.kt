@@ -15,6 +15,7 @@ import androidx.work.WorkerParameters
 import com.chronos.ai.ChronosApp
 import com.chronos.ai.MainActivity
 import com.chronos.ai.data.local.entity.TaskStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -37,7 +38,7 @@ class DailyBriefingWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? ChronosApp ?: return Result.failure()
-        return runCatching {
+        return try {
             val config = app.container.appPreferences.getConfig()
             if (!config.dailyBriefingEnabled) {
                 return Result.success()
@@ -63,8 +64,10 @@ class DailyBriefingWorker(
             app.container.appPreferences.setLastDailyBriefingDate(todayIso)
             enqueueForDate(applicationContext, app, today.plusDays(1))
             Result.success()
-        }.getOrElse {
-            Result.retry()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
     }
 
@@ -76,11 +79,11 @@ class DailyBriefingWorker(
         fun scheduleNextBriefing(context: Context) {
             val app = context.applicationContext as? ChronosApp ?: return
             CoroutineScope(Dispatchers.IO).launch {
-                runCatching {
+                try {
                     val config = app.container.appPreferences.getConfig()
                     if (!config.dailyBriefingEnabled) {
                         WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK_NAME)
-                        return@runCatching
+                        return@launch
                     }
                     val today = LocalDate.now()
                     val nowTime = LocalTime.now()
@@ -90,6 +93,10 @@ class DailyBriefingWorker(
                         today
                     }
                     enqueueForDate(context, app, targetDate)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Scheduling is best-effort; a later worker run will retry.
                 }
             }
         }

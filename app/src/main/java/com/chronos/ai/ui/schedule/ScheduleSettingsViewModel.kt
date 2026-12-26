@@ -20,6 +20,7 @@ import com.chronos.ai.system.alarm.SystemAlarmScheduler
 import com.chronos.ai.system.root.RootManager
 import com.chronos.ai.system.worker.CourseSyncEngine
 import com.chronos.ai.system.worker.DailyBriefingWorker
+import com.chronos.ai.system.worker.DailyCourseSyncWorker
 import com.chronos.ai.system.worker.RolloverEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,6 +31,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 
 data class ScheduleSettingsUiState(
     val courses: List<CourseEntity> = emptyList(),
@@ -78,6 +81,7 @@ class ScheduleSettingsViewModel(
         viewModelScope.launch {
             rootAccessFlow.value = rootManager.checkRootAccess()
         }
+        schoolCredentialStore.refreshMaskedStudentIdAsync(viewModelScope)
     }
 
     private val baseState = combine(
@@ -95,7 +99,11 @@ class ScheduleSettingsViewModel(
     }
 
     private val account = schoolCredentialStore.maskedStudentIdFlow.map { masked ->
-        masked to schoolCredentialStore.getSavedStudentId().orEmpty()
+        // The collector is already on IO, so pre-filling the student id for
+        // editing never touches Keystore from a Compose frame.
+        masked to withContext(Dispatchers.IO) {
+            schoolCredentialStore.getSavedStudentId().orEmpty()
+        }
     }.flowOn(kotlinx.coroutines.Dispatchers.IO)
 
     private val modelRevision = MutableStateFlow(0)
@@ -160,8 +168,13 @@ class ScheduleSettingsViewModel(
         customSystemPrompt: String
     ) {
         viewModelScope.launch {
-            appPreferences.updateByokSettings(baseUrl, apiKey, modelName, customSystemPrompt)
-            toastFlow.value = "模型配置已保存"
+            runCatching {
+                appPreferences.updateByokSettings(baseUrl, apiKey, modelName, customSystemPrompt)
+            }.onSuccess {
+                toastFlow.value = "模型配置已保存（API Key 已加密）"
+            }.onFailure { err ->
+                toastFlow.value = "未保存：${err.message ?: "配置无效"}"
+            }
         }
     }
 
@@ -248,6 +261,8 @@ class ScheduleSettingsViewModel(
     fun setAutoSyncCoursesEnabled(enabled: Boolean) {
         viewModelScope.launch {
             appPreferences.setAutoSyncCoursesEnabled(enabled)
+            if (enabled) DailyCourseSyncWorker.scheduleDailySync(appContext)
+            else DailyCourseSyncWorker.cancelDailySync(appContext)
             toastFlow.value = if (enabled) "已开启每日自动同步课表（每天 07:00）" else "已关闭每日自动同步课表"
         }
     }
@@ -273,6 +288,7 @@ class ScheduleSettingsViewModel(
             val res = courseSyncEngine.verifySaveCredentialsAndSync(studentId, password)
             res.fold(
                 onSuccess = { msg ->
+                    schoolCredentialStore.refreshMaskedStudentIdAsync(viewModelScope)
                     toastFlow.value = msg
                     onSuccess()
                 },
@@ -285,7 +301,9 @@ class ScheduleSettingsViewModel(
     }
 
     fun clearSchoolAccount() {
-        schoolCredentialStore.clearCredentials()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            schoolCredentialStore.clearCredentials()
+        }
         schoolAccountErrorFlow.value = null
         toastFlow.value = "已彻底清除本机加密保存的教务账号与密码"
     }
@@ -310,11 +328,25 @@ class ScheduleSettingsViewModel(
 
     fun importBackupFromUri(uri: Uri) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            var readError: String? = null
             val raw = runCatching {
-                appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull()
+                appContext.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                    val buffer = CharArray(8_192)
+                    val out = StringBuilder()
+                    var total = 0
+                    while (true) {
+                        val count = reader.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > 45_000_000) error("备份文件超过 45 MB 安全上限")
+                        out.append(buffer, 0, count)
+                    }
+                    out.toString()
+                }
+            }.onFailure { readError = it.message }.getOrNull()
             if (raw.isNullOrBlank()) {
-                toastFlow.value = "读取备份文件失败或内容为空"
+                toastFlow.value = readError?.let { "读取备份文件失败：$it" }
+                    ?: "读取备份文件失败或内容为空"
                 return@launch
             }
             localBackupManager.importBackupJson(raw).fold(

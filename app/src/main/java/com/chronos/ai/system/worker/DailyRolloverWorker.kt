@@ -7,6 +7,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.chronos.ai.ChronosApp
+import kotlinx.coroutines.CancellationException
 import java.time.Duration
 import java.time.LocalDateTime
 import java.util.concurrent.TimeUnit
@@ -21,11 +22,13 @@ class DailyRolloverWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? ChronosApp ?: return Result.failure()
-        return runCatching {
+        return try {
             app.container.rolloverEngine.runDailyRolloverIfNeeded(force = false)
             Result.success()
-        }.getOrElse {
-            Result.retry()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
     }
 

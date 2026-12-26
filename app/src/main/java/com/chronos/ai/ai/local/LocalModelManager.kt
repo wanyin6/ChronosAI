@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
@@ -28,7 +29,8 @@ data class LocalModelSpec(
     val description: String,
     val fileName: String,
     val downloadUrl: String,
-    val sha256: String? = null
+    val sha256: String? = null,
+    val expectedBytes: Long? = null
 )
 
 data class ModelDownloadState(
@@ -55,7 +57,8 @@ class LocalModelManager(private val context: Context) {
                 description = "适合短问答和明确提醒，例如「明天下午三点提醒我取快递」。复杂计划请用「今日 → 制定目标」。",
                 fileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
                 downloadUrl = "https://modelscope.cn/models/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/master/qwen2.5-0.5b-instruct-q4_k_m.gguf",
-                sha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+                sha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+                expectedBytes = 491_400_032L
             ),
             LocalModelSpec(
                 id = "qwen2.5-1.5b",
@@ -94,6 +97,11 @@ class LocalModelManager(private val context: Context) {
             .readTimeout(120, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                if (!request.url.isHttps) throw java.io.IOException("模型下载必须使用 HTTPS")
+                chain.proceed(request)
+            }
             .build()
     }
 
@@ -168,7 +176,14 @@ class LocalModelManager(private val context: Context) {
                 }
 
                 ensureActive()
-                check(partFile.length() > 50L * 1024 * 1024 && partFile.inputStream().use {
+                val expectedBytes = spec.expectedBytes
+                val actualBytes = partFile.length()
+                check((expectedBytes == null && actualBytes > 50L * 1024 * 1024) ||
+                    (expectedBytes != null && actualBytes == expectedBytes) ||
+                    (spec.sha256 == null && actualBytes > 50L * 1024 * 1024)) {
+                    "模型文件大小不完整，请继续下载或重新下载"
+                }
+                check(actualBytes > 8 && partFile.inputStream().use {
                     java.io.DataInputStream(it).readInt() == 0x47475546
                 }) { "下载内容不是有效的 GGUF 模型，请清除下载后重试" }
                 spec.sha256?.let { expected ->

@@ -26,7 +26,8 @@
         android:label="${chronosName}"
         android:supportsRtl="true"
         android:theme="@style/Theme.ChronosAI"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         tools:targetApi="35">
 
         <service android:name=".system.alarm.AlarmGuard" android:exported="false"

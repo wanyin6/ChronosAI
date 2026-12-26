@@ -72,6 +72,8 @@ import com.chronos.ai.data.remote.OpenAiClientFactory
 import com.chronos.ai.data.repository.ScheduleRepository
 import com.chronos.ai.system.worker.CourseSyncEngine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 private const val DEFAULT_JWGL_URL = "https://zfjw.fjlzy.com/jwglxt/xtgl/login_slogin.html"
@@ -318,33 +320,38 @@ fun CourseImportScreen(
                                                 appPreferences.saveSchoolSession(cookie = latestCookie)
                                             }
                                         }
-                                        // 登录页：自动填充已保存的本地账号密码
+                                        // 登录页：在 IO 线程解密后，仅在原校正方登录页注入本地保存的凭据。
                                         if (url.contains("login", ignoreCase = true)) {
-                                            val saved = schoolCredentialStore.loadCredentials()
-                                            val jsSid = JSONObject.quote(saved?.studentId.orEmpty())
-                                            val jsPwd = JSONObject.quote(saved?.password.orEmpty())
-                                            val credScript = """
-                                                (function() {
-                                                    if (location.origin !== 'https://zfjw.fjlzy.com' || !location.pathname.includes('login')) return;
-                                                    var sid = $jsSid;
-                                                    var pwd = $jsPwd;
-                                                    var uEl = document.getElementById('yhm') || document.querySelector('input[name="yhm"]');
-                                                    var pEl = document.getElementById('mm') || document.querySelector('input[name="mm"]:not([type="hidden"])');
-                                                    if (uEl && pEl && sid && pwd) {
-                                                        uEl.value = sid;
-                                                        pEl.value = pwd;
-                                                        uEl.dispatchEvent(new Event('input', { bubbles: true }));
-                                                        pEl.dispatchEvent(new Event('input', { bubbles: true }));
-                                                        uEl.dispatchEvent(new Event('change', { bubbles: true }));
-                                                        pEl.dispatchEvent(new Event('change', { bubbles: true }));
-                                                    }
-                                                })();
-                                            """.trimIndent()
-                                            view?.evaluateJavascript(credScript, null)
-                                            autoFillHint = if (saved != null) {
-                                                "已自动填充本地加密保存的账号密码（仅存本机），直接点登录即可。"
-                                            } else {
-                                                "如需自动续期，请在课表设置中保存教务账号。"
+                                            scope.launch {
+                                                val saved = withContext(Dispatchers.IO) {
+                                                    schoolCredentialStore.loadCredentials()
+                                                }
+                                                if (view?.url != url) return@launch
+                                                val jsSid = JSONObject.quote(saved?.studentId.orEmpty())
+                                                val jsPwd = JSONObject.quote(saved?.password.orEmpty())
+                                                val credScript = """
+                                                    (function() {
+                                                        if (location.origin !== 'https://zfjw.fjlzy.com' || !location.pathname.includes('login')) return;
+                                                        var sid = $jsSid;
+                                                        var pwd = $jsPwd;
+                                                        var uEl = document.getElementById('yhm') || document.querySelector('input[name="yhm"]');
+                                                        var pEl = document.getElementById('mm') || document.querySelector('input[name="mm"]:not([type="hidden"])');
+                                                        if (uEl && pEl && sid && pwd) {
+                                                            uEl.value = sid;
+                                                            pEl.value = pwd;
+                                                            uEl.dispatchEvent(new Event('input', { bubbles: true }));
+                                                            pEl.dispatchEvent(new Event('input', { bubbles: true }));
+                                                            uEl.dispatchEvent(new Event('change', { bubbles: true }));
+                                                            pEl.dispatchEvent(new Event('change', { bubbles: true }));
+                                                        }
+                                                    })();
+                                                """.trimIndent()
+                                                view?.evaluateJavascript(credScript, null)
+                                                autoFillHint = if (saved != null) {
+                                                    "已自动填充本地加密保存的账号密码（仅存本机），直接点登录即可。"
+                                                } else {
+                                                    "如需自动续期，请在课表设置中保存教务账号。"
+                                                }
                                             }
                                         } else {
                                             autoFillHint = null

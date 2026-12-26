@@ -59,6 +59,22 @@ class RegressionTest {
         assertFalse(isSchoolUrl("https://zfjw.fjlzy.com:444/"))
         assertFalse(isSchoolUrl("https://example.org/"))
         assertFalse(isSchoolUrl(null))
+        assertTrue(isSchoolUrl(
+            "https://jw.example.edu.cn/kbcx/index.html",
+            "https://jw.example.edu.cn/login"
+        ))
+        assertFalse(isSchoolUrl(
+            "https://evil.example.edu.cn/kbcx/index.html",
+            "https://jw.example.edu.cn/login"
+        ))
+        assertTrue(com.chronos.ai.data.local.security.sameHttpsOrigin(
+            "https://jw.example.edu.cn/logged-in",
+            "https://jw.example.edu.cn/login"
+        ))
+        assertFalse(com.chronos.ai.data.local.security.sameHttpsOrigin(
+            "https://evil.example.edu.cn/login",
+            "https://jw.example.edu.cn/login"
+        ))
     }
 
     @Test fun chunkBeyondPreviewLimit() {

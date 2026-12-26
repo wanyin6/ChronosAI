@@ -7,6 +7,8 @@ import com.chronos.ai.data.local.datastore.AppPreferences
 import com.chronos.ai.data.local.entity.ChatMessageEntity
 import com.chronos.ai.data.local.entity.CourseEntity
 import com.chronos.ai.data.local.security.SchoolCredentialStore
+import com.chronos.ai.data.local.security.isSchoolUrl
+import com.chronos.ai.data.local.security.sameHttpsOrigin
 import com.chronos.ai.data.remote.OpenAiClientFactory
 import com.chronos.ai.data.repository.ScheduleRepository
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +53,7 @@ class CourseSyncEngine(
     private val json = OpenAiClientFactory.json
     private val client: OkHttpClient by lazy { buildSchoolOkHttpClient(followRedirects = true) }
     private val noRedirectClient: OkHttpClient by lazy { buildSchoolOkHttpClient(followRedirects = false) }
+    @Volatile private var allowedSchoolBaseUrl: String = com.chronos.ai.data.local.datastore.AppConfig.DEFAULT_COURSE_SCHEDULE_URL
 
     companion object {
         private const val MOBILE_UA =
@@ -95,6 +98,7 @@ class CourseSyncEngine(
         password: String
     ): Result<String> = withContext(Dispatchers.IO) {
         val config = appPreferences.getConfig()
+        allowedSchoolBaseUrl = config.courseScheduleUrl
         val origin = resolveOriginOrNull(config.courseScheduleUrl)
             ?: return@withContext Result.failure(IllegalArgumentException("教务网址必须使用 HTTPS"))
         val loginUrl = "$origin/jwglxt/xtgl/login_slogin.html"
@@ -220,7 +224,7 @@ class CourseSyncEngine(
             "$origin${if (redirectLocation!!.startsWith("/")) "" else "/"}$redirectLocation"
         }
         try {
-            require(com.chronos.ai.data.local.security.isSchoolUrl(followUrl))
+            require(sameHttpsOrigin(followUrl, config.courseScheduleUrl))
             val followReq = Request.Builder()
                 .url(followUrl)
                 .header("User-Agent", MOBILE_UA)
@@ -244,6 +248,7 @@ class CourseSyncEngine(
     suspend fun syncCoursesNow(isAuto: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
         val config = appPreferences.getConfig()
+        allowedSchoolBaseUrl = config.courseScheduleUrl
         if (isAuto && !config.autoSyncCoursesEnabled) {
             return@withContext Result.success("自动同步已关闭")
         }
@@ -387,17 +392,23 @@ class CourseSyncEngine(
         val htmlBody: String
         val finalUrl: String
 
-        response.use { resp ->
-            finalUrl = resp.request.url.toString()
-            val setCookies = resp.headers("Set-Cookie")
-            if (setCookies.isNotEmpty()) {
-                latestCookie = mergeCookies(latestCookie, setCookies)
-                appPreferences.saveSchoolSession(cookie = latestCookie)
+        try {
+            response.use { resp ->
+                finalUrl = resp.request.url.toString()
+                val setCookies = resp.headers("Set-Cookie")
+                if (setCookies.isNotEmpty()) {
+                    latestCookie = mergeCookies(latestCookie, setCookies)
+                    appPreferences.saveSchoolSession(cookie = latestCookie)
+                }
+                if (!resp.isSuccessful) {
+                    return Result.failure(IllegalStateException("教务服务器返回 HTTP ${resp.code}"))
+                }
+                htmlBody = resp.body?.readTextWithSizeLimit().orEmpty()
             }
-            if (!resp.isSuccessful) {
-                return Result.failure(IllegalStateException("教务服务器返回 HTTP ${resp.code}"))
-            }
-            htmlBody = resp.body?.readTextWithSizeLimit().orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return Result.failure(IllegalStateException("教务页面读取失败：${e.message ?: "网络异常"}", e))
         }
 
         val cleanText = stripHtml(htmlBody)
@@ -466,6 +477,7 @@ class CourseSyncEngine(
         overrideXqm: String? = null
     ): Result<List<CourseEntity>> = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
+        allowedSchoolBaseUrl = currentUrl
         if (cookie.isBlank()) {
             return@withContext Result.failure(IllegalStateException("未检测到登录 Cookie，请先完成教务登录"))
         }
@@ -698,7 +710,7 @@ class CourseSyncEngine(
         return OkHttpClient.Builder()
             .addNetworkInterceptor { chain ->
                 val request = chain.request()
-                if (!com.chronos.ai.data.local.security.isSchoolUrl(request.url.toString())) {
+                if (!sameHttpsOrigin(request.url.toString(), allowedSchoolBaseUrl)) {
                     throw java.io.IOException("已阻止向非教务站点发送登录信息")
                 }
                 chain.proceed(request)

@@ -6,6 +6,7 @@ import android.net.http.SslError
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import com.chronos.ai.data.local.security.isSchoolUrl
+import com.chronos.ai.data.local.security.sameHttpsOrigin
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -96,6 +97,9 @@ fun CourseImportScreen(
     var warnings by remember { mutableStateOf(emptyList<String>()) }
     var saving by remember { mutableStateOf(false) }
     var urlInput by rememberSaveable { mutableStateOf(initialPortalUrl.ifBlank { DEFAULT_JWGL_URL }) }
+    var allowedSchoolUrl by rememberSaveable {
+        mutableStateOf(initialPortalUrl.ifBlank { DEFAULT_JWGL_URL })
+    }
     var rawTextInput by rememberSaveable { mutableStateOf("") }
     var isParsing by remember { mutableStateOf(false) }
     var loadProgress by remember { mutableIntStateOf(100) }
@@ -235,11 +239,12 @@ fun CourseImportScreen(
                     )
                     Button(onClick = {
                         val target = if (urlInput.startsWith("http")) urlInput else "https://$urlInput"
-                        if (!isSchoolUrl(target)) {
+                        if (!sameHttpsOrigin(target, target)) {
                             statusMessage = "仅支持学校 HTTPS 教务站点"
                             return@Button
                         }
                         urlInput = target
+                        allowedSchoolUrl = target
                         statusMessage = null
                         scope.launch { appPreferences.setSchoolPortalUrl(target) }
                         webViewRef?.loadUrl(target)
@@ -280,7 +285,7 @@ fun CourseImportScreen(
                             val cookieManager = CookieManager.getInstance()
                             cookieManager.setAcceptCookie(true)
                             cookieManager.setAcceptThirdPartyCookies(this, false)
-                            if (initialCookie.isNotBlank() && isSchoolUrl(urlInput)) {
+                            if (initialCookie.isNotBlank() && sameHttpsOrigin(urlInput, allowedSchoolUrl)) {
                                 initialCookie.split(";").forEach { item ->
                                     val trimmed = item.trim()
                                     if (trimmed.isNotBlank()) {
@@ -300,7 +305,8 @@ fun CourseImportScreen(
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?
-                                ): Boolean = request?.isForMainFrame == true && !isSchoolUrl(request.url.toString())
+                                ): Boolean = request?.isForMainFrame == true &&
+                                    !sameHttpsOrigin(request.url.toString(), allowedSchoolUrl)
 
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                     statusMessage = null
@@ -311,7 +317,7 @@ fun CourseImportScreen(
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     loadProgress = 100
-                                    if (!url.isNullOrBlank() && isSchoolUrl(url) && view?.url == url) {
+                                    if (!url.isNullOrBlank() && sameHttpsOrigin(url, allowedSchoolUrl) && view?.url == url) {
                                         CookieManager.getInstance().flush()
                                         val latestCookie = CookieManager.getInstance().getCookie(url).orEmpty()
                                         scope.launch {
@@ -568,7 +574,7 @@ fun CourseImportScreen(
                                 appPreferences.setAutoSyncCoursesEnabled(false)
                             } else {
                                 val url = webViewRef?.url
-                                if (url != null && isSchoolUrl(url)) {
+                                if (url != null && sameHttpsOrigin(url, allowedSchoolUrl)) {
                                     appPreferences.saveSchoolSession(
                                         cookie = CookieManager.getInstance().getCookie(url).orEmpty(),
                                         scheduleUrl = url.takeIf { it.contains("xskbcx", true) } ?: AppConfig.DEFAULT_COURSE_SCHEDULE_URL

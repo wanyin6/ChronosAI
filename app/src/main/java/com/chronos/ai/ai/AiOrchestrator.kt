@@ -8,6 +8,8 @@ import com.chronos.ai.data.local.entity.ChatCardType
 import com.chronos.ai.data.local.entity.ChatMessageEntity
 import com.chronos.ai.data.local.entity.CourseEntity
 import com.chronos.ai.data.local.entity.TaskStatus
+import com.chronos.ai.data.local.entity.CHRONOS_TURN_WRITE_COMMITTED_MARKER
+import com.chronos.ai.data.local.entity.hasCommittedTurnWrites
 import com.chronos.ai.data.remote.OpenAiApiService
 import com.chronos.ai.data.remote.OpenAiClientFactory
 import com.chronos.ai.data.remote.dto.ChatCompletionRequest
@@ -28,8 +30,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.update
+import java.util.Locale
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import okhttp3.MediaType.Companion.toMediaType
@@ -54,32 +59,80 @@ data class ContextUsageInfo(
     val usedTokens: Int = 0,
     val maxTokens: Int = 128_000,
     val percent: Int = 0,
-    val activeMessageCount: Int = 0
+    val activeMessageCount: Int = 0,
+    val isEstimated: Boolean = true,
+    val lastTurnInputTokens: Int = usedTokens,
+    val lastTurnOutputTokens: Int = 0
 )
 
 /**
  * AI 对话与多轮 Tool Calling 编排引擎 (Agent Loop)
  */
 internal fun isRetryableCloudFailure(error: Throwable): Boolean {
-    val text = (error.message ?: "").lowercase()
-    return text.contains("http 429") || text.contains("http 500") || text.contains("http 502") ||
-        text.contains("http 503") || text.contains("http 504") || text.contains("timeout") ||
-        text.contains("超时") || text.contains("connect") || text.contains("连接失败") ||
-        text.contains("网络")
+    if (error is CloudHttpException) {
+        return error.statusCode == 408 || error.statusCode == 409 || error.statusCode == 425 ||
+            error.statusCode == 429 || error.statusCode in 500..599
+    }
+    val text = (error.message ?: "").lowercase(Locale.ROOT)
+    val status = Regex("\\bhttp (\\d{3})\\b").find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    if (status != null) {
+        return status in 500..599 || status in setOf(408, 409, 425, 429)
+    }
+    if (text.contains("api key") || text.contains("api 密钥") || text.contains("接口地址") ||
+        text.contains("模型名") || text.contains("协议要求") || text.contains("内容过大")) return false
+    return text.contains("timeout") || text.contains("超时") || text.contains("connect") ||
+        text.contains("连接失败") || text.contains("网络") || text.contains("connection reset") ||
+        text.contains("econnreset") || text.contains("unexpected end of stream")
 }
 
 internal fun cloudErrorText(code: Int, body: String): String {
     val clean = body.replace(Regex("\\s+"), " ").trim().take(180)
     val hint = when (code) {
-        400 -> "请求参数不被模型接受，请检查模型是否支持图片或工具调用 (HTTP 400)"
+        400 -> "请求参数不被模型接受，请检查模型是否支持图片、流式输出或工具调用 (HTTP 400)"
         401, 403 -> "API Key 无效、已过期或没有该模型权限 (HTTP $code)"
-        404 -> "接口地址或模型名不存在，请检查 Base URL 与 Model Name (HTTP 404)"
+        404 -> "接口地址或模型名不存在，请检查 Base URL 与 Model Name，必要时点「获取模型」 (HTTP 404)"
+        408 -> "服务商处理超时，请稍后重试或换用更快的模型 (HTTP 408)"
+        409 -> "请求与同一对话中的前一次操作冲突，请稍后重试 (HTTP 409)"
+        413 -> "请求内容过大，请缩短附件或开启新会话交接 (HTTP 413)"
+        422 -> "模型拒绝了对当前输入的处理，请检查内容、图片或参数 (HTTP 422)"
         429 -> "请求过于频繁或额度不足，请稍后重试 (HTTP 429)"
         500, 502, 503, 504 -> "服务商暂时不可用，请稍后重试 (HTTP $code)"
         else -> "服务商返回错误 HTTP $code"
     }
     return if (clean.isBlank()) hint else "$hint · $clean"
 }
+
+/** Never echo a credential that a provider may have reflected in an error body. */
+internal fun redactSecret(body: String, secret: String): String =
+    if (secret.isBlank()) body else body.replace(secret, "[已隐藏]")
+
+/** Conservative token estimate for mixed Chinese and English prompts. */
+internal fun estimatePromptTokens(text: String): Int = text.sumOf { ch ->
+    when {
+        ch.isWhitespace() -> 0.15
+        ch.code < 128 -> 0.3
+        else -> 1.1
+    }
+}.toInt().coerceAtLeast(1)
+
+internal fun estimatePromptTokens(messages: List<OpenAiMessage>): Int {
+    val perMessage = messages.sumOf { msg ->
+        val textTokens = msg.textContent?.let(::estimatePromptTokens)?.takeIf { it > 0 } ?: 0
+        val imageTokens = (msg.content as? JsonArray)?.fold(0) { total, part ->
+            val type = runCatching { part.jsonObject["type"].toString() }.getOrNull()
+            total + if (type != null && type.contains("image")) 512 else 0
+        } ?: 0
+        val toolTokens = msg.toolCalls.orEmpty().sumOf { call ->
+            estimatePromptTokens(call.function.name + call.function.arguments)
+        }
+        textTokens + imageTokens + toolTokens + 8
+    }
+    return (perMessage + 24).coerceAtLeast(1)
+}
+
+/** Removes local-only retry safety markers before any model request. */
+internal fun sanitizeForPrompt(content: String?): String? =
+    content?.replace(CHRONOS_TURN_WRITE_COMMITTED_MARKER, "")
 
 class AiOrchestrator(
     private val apiService: OpenAiApiService,
@@ -97,6 +150,9 @@ class AiOrchestrator(
     private val _streamingContent = MutableStateFlow("")
     val streamingContent: StateFlow<String> = _streamingContent.asStateFlow()
 
+    private val _lastRequestInputTokens = MutableStateFlow(0)
+    val lastRequestInputTokens: StateFlow<Int> = _lastRequestInputTokens.asStateFlow()
+
     private data class LlmCallOutcome(
         val message: OpenAiMessage,
         val usage: TokenUsageDto?
@@ -111,6 +167,7 @@ class AiOrchestrator(
         const val AUTO_HANDOFF_THRESHOLD_PERCENT = 75
         private const val MAX_CONTEXT_CHARS = CONTEXT_BUDGET_CHARS
         private const val OLD_TOOL_RESULT_MAX_CHARS = 500
+        private const val MAX_SYSTEM_PROMPT_CHARS = 12_000
     }
 
     fun observeChatMessages(): Flow<List<ChatMessageEntity>> = chatMessageDao.observeAllMessages()
@@ -153,43 +210,37 @@ class AiOrchestrator(
         lastCompletionTokens: Int = 0,
         lastTurnTimestamp: Long = 0L
     ): ContextUsageInfo {
-        val windowRecent = if (allMessages.size > CONTEXT_HISTORY_LIMIT) {
-            allMessages.takeLast(CONTEXT_HISTORY_LIMIT)
-        } else {
-            allMessages
-        }
+        val windowRecent = allMessages.takeLast(CONTEXT_HISTORY_LIMIT)
         val lastHandoffIdx = windowRecent.indexOfLast { it.cardType == ChatCardType.SESSION_HANDOFF }
-        val activeMessages = if (lastHandoffIdx >= 0) {
-            windowRecent.subList(lastHandoffIdx, windowRecent.size)
-        } else {
-            windowRecent
-        }
+        val activeMessages = if (lastHandoffIdx >= 0) windowRecent.subList(lastHandoffIdx, windowRecent.size) else windowRecent
         val handoffTs = if (lastHandoffIdx >= 0) windowRecent[lastHandoffIdx].timestamp else 0L
         val maxTokens = resolveModelContextWindowTokens(modelName)
-
-        val usedTokens = if (lastPromptTokens > 0 && lastTurnTimestamp >= handoffTs) {
-            lastPromptTokens + lastCompletionTokens
+        val reportedInput = if (lastPromptTokens > 0 && lastTurnTimestamp >= handoffTs) lastPromptTokens else 0
+        val reportedOutput = if (reportedInput > 0) lastCompletionTokens.coerceAtLeast(0) else 0
+        val liveInput = _lastRequestInputTokens.value
+        val input = if (liveInput > 0 && lastTurnTimestamp < handoffTs) liveInput else reportedInput
+        val estimated = input <= 0
+        val usedTokens = if (input > 0) {
+            input + reportedOutput
         } else {
-            val lastAssistantToolIdx = activeMessages.indexOfLast {
-                it.role == "assistant" && !it.toolCallsJson.isNullOrBlank()
-            }
+            val lastAssistantToolIdx = activeMessages.indexOfLast { it.role == "assistant" && !it.toolCallsJson.isNullOrBlank() }
             val foldedChars = activeMessages.mapIndexed { idx, msg ->
                 val rawLen = (msg.content?.length ?: 0) + (msg.toolCallsJson?.length ?: 0) + 32
-                if (msg.role == "tool" && idx < lastAssistantToolIdx && rawLen > OLD_TOOL_RESULT_MAX_CHARS) {
-                    OLD_TOOL_RESULT_MAX_CHARS
-                } else {
-                    rawLen
-                }
+                if (msg.role == "tool" && idx < lastAssistantToolIdx && rawLen > OLD_TOOL_RESULT_MAX_CHARS) OLD_TOOL_RESULT_MAX_CHARS else rawLen
             }.sum()
-            ((foldedChars + 2_400) / 2.2).toInt()
+            // Chinese can approach one token per character; reserve room for the system prompt and reply.
+            val chars = foldedChars + 2_400
+            (chars * 0.85).toInt().coerceAtLeast(1)
         }
-
         val percent = ((usedTokens * 100.0) / maxTokens).toInt().coerceIn(0, 100)
         return ContextUsageInfo(
             usedTokens = usedTokens,
             maxTokens = maxTokens,
             percent = percent,
-            activeMessageCount = activeMessages.size
+            activeMessageCount = activeMessages.size,
+            isEstimated = estimated,
+            lastTurnInputTokens = input,
+            lastTurnOutputTokens = reportedOutput
         )
     }
 
@@ -365,9 +416,13 @@ class AiOrchestrator(
             ToolRegistry.TOOL_WEB_SEARCH
         )
         val balanceBefore = cloudUsageTracker?.state?.value?.totalBalance
+        val requestStartedAt = System.currentTimeMillis()
         var turnPromptTokens = 0
         var turnCompletionTokens = 0
         var turnCacheHitTokens = 0
+        var lastRoundPrompt = 0
+        var lastRoundCompletion = 0
+        var lastRoundCacheHit = 0
 
         // 2. 多轮 Agent Loop（最多 5 轮工具调用，防止死循环）
         try {
@@ -386,6 +441,7 @@ class AiOrchestrator(
                         }
                     }
                 }
+                _lastRequestInputTokens.value = estimatePromptTokens(requestMessages)
                 val allowTools = round < MAX_TOOL_ROUNDS
 
                 var responseResult = callCloudWithRetry(
@@ -418,28 +474,37 @@ class AiOrchestrator(
                         _streamingContent.value = ""
                         val sysMsg = requestMessages.firstOrNull { it.role == "system" }
                         val compactUserText = textWithExtractedDocs.take(12_000)
+                        val handoff = chatMessageDao.getRecentMessagesDesc(CONTEXT_HISTORY_LIMIT)
+                            .firstOrNull { it.cardType == ChatCardType.SESSION_HANDOFF && !it.content.isNullOrBlank() }
                         val compactMessages = buildList {
                             if (sysMsg != null) add(sysMsg)
+                            if (handoff != null) add(OpenAiMessage.text("assistant", handoff.content))
                             add(OpenAiMessage.text("user", compactUserText))
                         }
+                        // Never offer another write tool after a write already committed in this turn.
+                        val safeTools = allowTools && affectedTaskIds.isEmpty()
                         responseResult = callCloudWithRetry(
                             config = config,
                             messages = compactMessages,
-                            useTools = allowTools,
-                            tools = if (allowTools) tools else null
+                            useTools = safeTools,
+                            tools = if (safeTools) tools else null
                         )
                     }
                 }
 
                 val outcome = responseResult.getOrElse { err ->
+                    val suffix = if (affectedTaskIds.isNotEmpty()) CHRONOS_TURN_WRITE_COMMITTED_MARKER else ""
                     val errEntity = ChatMessageEntity(
                         role = "assistant",
-                        content = "请求失败：${err.message ?: "未知错误"}"
+                        content = "请求失败：${err.message ?: "未知错误"}$suffix"
                     )
                     chatMessageDao.insert(errEntity)
                     return Result.failure(err)
                 }
                 outcome.usage?.let { u ->
+                    lastRoundPrompt = u.promptTokens
+                    lastRoundCompletion = u.completionTokens
+                    lastRoundCacheHit = u.resolvedCacheHitTokens
                     turnPromptTokens += u.promptTokens
                     turnCompletionTokens += u.completionTokens
                     turnCacheHitTokens += u.resolvedCacheHitTokens
@@ -454,14 +519,17 @@ class AiOrchestrator(
                             promptTokens = turnPromptTokens,
                             completionTokens = turnCompletionTokens,
                             cacheHitTokens = turnCacheHitTokens,
-                            balanceBefore = balanceBefore
+                            balanceBefore = balanceBefore,
+                            contextInputTokens = lastRoundPrompt,
+                            contextOutputTokens = lastRoundCompletion,
+                            elapsedMs = System.currentTimeMillis() - requestStartedAt
                         )
                     }
                     // 3. 模型给出最终自然语言回复：挂载本轮受影响的待办卡片（活动评估模式永不挂载）
                     val hasCard = !isActivityCheck && affectedTaskIds.isNotEmpty()
                     val finalMessage = ChatMessageEntity(
                         role = "assistant",
-                        content = responseMsg.textContent?.takeIf { it.isNotBlank() } ?: "已为你完成处理。",
+                        content = responseMsg.textContent?.take(100_000)?.takeIf { it.isNotBlank() } ?: "已为你完成处理。",
                         cardType = if (hasCard) ChatCardType.GENERATED_TASKS else ChatCardType.NONE,
                         cardPayloadJson = if (hasCard) {
                             json.encodeToString(GeneratedTasksCardPayload(affectedTaskIds.toList()))
@@ -474,8 +542,8 @@ class AiOrchestrator(
                     val usageInfo = estimateContextUsage(
                         allMessages = updatedRecent,
                         modelName = config.modelName,
-                        lastPromptTokens = turnPromptTokens,
-                        lastCompletionTokens = turnCompletionTokens,
+                        lastPromptTokens = lastRoundPrompt.takeIf { it > 0 } ?: _lastRequestInputTokens.value,
+                        lastCompletionTokens = lastRoundCompletion,
                         lastTurnTimestamp = System.currentTimeMillis()
                     )
                     if (usageInfo.percent >= AUTO_HANDOFF_THRESHOLD_PERCENT) {
@@ -527,7 +595,10 @@ class AiOrchestrator(
                     promptTokens = turnPromptTokens,
                     completionTokens = turnCompletionTokens,
                     cacheHitTokens = turnCacheHitTokens,
-                    balanceBefore = balanceBefore
+                    balanceBefore = balanceBefore,
+                    contextInputTokens = lastRoundPrompt,
+                    contextOutputTokens = lastRoundCompletion,
+                    elapsedMs = System.currentTimeMillis() - requestStartedAt
                 )
             }
             val fallback = ChatMessageEntity(
@@ -568,8 +639,13 @@ class AiOrchestrator(
         if (apiKey.isBlank()) {
             return Result.failure(IllegalArgumentException("请先填写 API Key"))
         }
+        val secureBaseUrl = try {
+            requireSecureCloudUrl(baseUrl)
+        } catch (e: IllegalArgumentException) {
+            return Result.failure(e)
+        }
         val tempConfig = AppConfig(
-            apiBaseUrl = baseUrl,
+            apiBaseUrl = secureBaseUrl,
             apiKey = apiKey,
             modelName = modelName
         )
@@ -585,7 +661,9 @@ class AiOrchestrator(
             }
     }
 
-    private fun cloudErrorMessage(code: Int, body: String): String = cloudErrorText(code, body)
+    private fun cloudErrorMessage(code: Int, body: String, secret: String): String {
+        return cloudErrorText(code, redactSecret(body, secret))
+    }
 
     /**
      * 从 OpenAI 兼容 API 自动拉取可用模型列表 (GET /v1/models)
@@ -594,7 +672,11 @@ class AiOrchestrator(
         if (apiKey.isBlank()) {
             return Result.failure(IllegalArgumentException("请先填写 API Key"))
         }
-        val url = OpenAiClientFactory.resolveModelsUrl(baseUrl)
+        val url = try {
+            OpenAiClientFactory.resolveModelsUrl(requireSecureCloudUrl(baseUrl))
+        } catch (e: IllegalArgumentException) {
+            return Result.failure(e)
+        }
         return try {
             val response = apiService.listModels(
                 fullModelsUrl = url,
@@ -640,7 +722,7 @@ class AiOrchestrator(
             OpenAiMessage.text(role = "system", content = PromptTemplates.COURSE_EXTRACTION_SYSTEM_PROMPT),
             OpenAiMessage.text(role = "user", content = truncated)
         )
-        val reply = callLlm(config, messages, useTools = false, tools = null)
+        val reply = callLlmWithRetry(config, messages, useTools = false, tools = null)
             .getOrElse { return Result.failure(it) }
 
         val content = reply.message.textContent.orEmpty()
@@ -666,7 +748,7 @@ class AiOrchestrator(
             OpenAiMessage.text(role = "system", content = systemPrompt),
             OpenAiMessage.text(role = "user", content = userPrompt)
         )
-        return callLlm(config, messages, useTools = false, tools = null)
+        return callLlmWithRetry(config, messages, useTools = false, tools = null)
             .map { extractJsonArray(it.message.textContent.orEmpty()) }
     }
 
@@ -771,26 +853,42 @@ class AiOrchestrator(
         }
 
         // 3. 按模型真实上下文窗口字符预算从新到旧装填消息组，保证最后一组必定保留
-        val dynamicBudget = (resolveModelContextWindowTokens(config.modelName) * 1.8)
-            .toInt()
-            .coerceAtMost(240_000)
-        var charBudget = dynamicBudget - systemPrompt.length
+        // Reserve about 25% of the model window for instructions, tool schemas and the reply.
+        // This remains valid for Chinese, where a UTF-16 character can be close to one token.
+        val tokenBudget = (resolveModelContextWindowTokens(config.modelName) * 0.70).toInt()
+        val systemTokens = estimatePromptTokens(systemPrompt.take(MAX_SYSTEM_PROMPT_CHARS))
+        var tokenBudgetLeft = (tokenBudget - systemTokens).coerceAtLeast(0)
         val selectedGroups = ArrayDeque<List<ChatMessageEntity>>()
         for (idx in compactedGroups.indices.reversed()) {
             val grp = compactedGroups[idx]
-            val grpChars = grp.sumOf { (it.content?.length ?: 0) + (it.toolCallsJson?.length ?: 0) + 32 }
+            val grpTokens = grp.sumOf { msg ->
+                estimatePromptTokens(msg.content.orEmpty()) +
+                    (msg.toolCallsJson?.let(::estimatePromptTokens) ?: 0) + 8
+            }
             val isLatest = idx == compactedGroups.lastIndex
-            if (isLatest || charBudget - grpChars >= 0) {
+            if (isLatest || tokenBudgetLeft - grpTokens >= 0) {
                 selectedGroups.addFirst(grp)
-                charBudget -= grpChars
+                tokenBudgetLeft -= grpTokens
             } else {
                 break
             }
         }
 
-        val result = mutableListOf(OpenAiMessage.text(role = "system", content = systemPrompt))
+        val safeSystemPrompt = systemPrompt.take(MAX_SYSTEM_PROMPT_CHARS)
+        val result = mutableListOf(OpenAiMessage.text(role = "system", content = safeSystemPrompt))
         for (grp in selectedGroups) {
             for (entity in grp) {
+                // Keep the local retry-safety marker out of prompts sent to
+                // the provider. It is internal bookkeeping, not chat context.
+                if (entity.hasCommittedTurnWrites()) {
+                    result.add(
+                        OpenAiMessage.text(
+                            role = entity.role,
+                            content = sanitizeForPrompt(entity.content)
+                        )
+                    )
+                    continue
+                }
                 val parsedToolCalls: List<ToolCallDto>? = entity.toolCallsJson?.let { raw ->
                     runCatching { json.decodeFromString<List<ToolCallDto>>(raw) }.getOrNull()
                 }
@@ -849,7 +947,7 @@ class AiOrchestrator(
                         throw CloudHttpException(
                             statusCode = resp.code,
                             retryAfterMs = parseRetryAfterMillis(resp.header("Retry-After")),
-                            message = cloudErrorMessage(resp.code, errBody)
+                            message = cloudErrorMessage(resp.code, errBody, config.apiKey)
                         )
                     }
                     val contentType = resp.header("Content-Type").orEmpty()
@@ -862,6 +960,17 @@ class AiOrchestrator(
 
                     val accumulator = CloudReplyAccumulator()
                     val dataLines = mutableListOf<String>()
+                    var lastVisibleUpdateAt = 0L
+                    var pendingVisibleText = false
+                    fun publishVisible(force: Boolean = false) {
+                        val now = System.currentTimeMillis()
+                        if (!pendingVisibleText && !force) return
+                        if (force || now - lastVisibleUpdateAt >= 32L) {
+                            _streamingContent.value = accumulator.textSnapshot()
+                            lastVisibleUpdateAt = now
+                            pendingVisibleText = false
+                        }
+                    }
                     fun flushEvent() {
                         if (dataLines.isEmpty()) return
                         val payload = dataLines.joinToString("\n").trim()
@@ -869,7 +978,10 @@ class AiOrchestrator(
                         if (payload.isBlank() || payload == "[DONE]") return
                         try {
                             val visibleChanged = accumulator.accept(payload)
-                            if (visibleChanged) _streamingContent.value = accumulator.textSnapshot()
+                            if (visibleChanged) {
+                                pendingVisibleText = true
+                                publishVisible()
+                            }
                             if (accumulator.reasoningLength() > 0 && accumulator.textSnapshot().isBlank()) {
                                 _streamingContent.value = "正在思考推理过程…"
                             }
@@ -893,6 +1005,7 @@ class AiOrchestrator(
                         }
                         flushEvent()
                     }
+                    publishVisible(force = true)
 
                     if (!isActive) throw CancellationException("User cancelled generation")
 
@@ -966,6 +1079,28 @@ class AiOrchestrator(
         return Result.failure(last ?: IOException("云端请求失败"))
     }
 
+    /** Auxiliary JSON completions get the same bounded retry policy as chat. */
+    private suspend fun callLlmWithRetry(
+        config: AppConfig,
+        messages: List<OpenAiMessage>,
+        useTools: Boolean,
+        tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?
+    ): Result<LlmCallOutcome> {
+        var last: Throwable? = null
+        var attempt = 1
+        while (attempt <= MAX_CLOUD_ATTEMPTS) {
+            val result = callLlm(config, messages, useTools, tools)
+            if (result.isSuccess) return result
+            last = result.exceptionOrNull()
+            if (attempt == MAX_CLOUD_ATTEMPTS || last == null || !isRetryableCloudError(last)) break
+            val backoff = INITIAL_BACKOFF_MS * (1L shl (attempt - 1))
+            val retryAfter = (last as? CloudHttpException)?.retryAfterMs
+            delay(retryAfter?.coerceAtMost(10_000L) ?: backoff)
+            attempt++
+        }
+        return Result.failure(last ?: IOException("云端请求失败"))
+    }
+
     private suspend fun callLlm(
         config: AppConfig,
         messages: List<OpenAiMessage>,
@@ -988,8 +1123,14 @@ class AiOrchestrator(
                 request = request
             )
             if (!response.isSuccessful) {
-                val errBody = response.errorBody()?.string()?.take(300).orEmpty()
-                return Result.failure(IOException(cloudErrorMessage(response.code(), errBody)))
+                val errBody = response.errorBody()?.string()?.take(2_000).orEmpty()
+                return Result.failure(
+                    CloudHttpException(
+                        statusCode = response.code(),
+                        retryAfterMs = parseRetryAfterMillis(response.headers()["Retry-After"]),
+                        message = cloudErrorMessage(response.code(), errBody, config.apiKey)
+                    )
+                )
             }
 
             val body = response.body()

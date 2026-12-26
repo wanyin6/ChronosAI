@@ -74,8 +74,8 @@ fun ChronosMainScreen(container: AppContainer, requestNotifications: () -> Unit)
     val contextUsage = container.aiOrchestrator.estimateContextUsage(
         allMessages = allChatMessages,
         modelName = appConfig.modelName,
-        lastPromptTokens = cloudUsage.lastRequestPromptTokens,
-        lastCompletionTokens = cloudUsage.lastRequestCompletionTokens,
+        lastPromptTokens = cloudUsage.lastContextInputTokens,
+        lastCompletionTokens = cloudUsage.lastContextOutputTokens,
         lastTurnTimestamp = cloudUsage.lastTurnTimestamp
     )
     var plan by rememberSaveable { mutableStateOf<String?>(null) }

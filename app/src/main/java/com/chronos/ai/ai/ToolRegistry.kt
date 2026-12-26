@@ -32,7 +32,6 @@ object ToolRegistry {
             add(workspaceTool("search_workspace_file", "在当前页、工作表或文本中从 offset 起搜索 query，返回首个匹配上下文"))
             add(createTasksTool())
             add(updateTaskTool())
-            add(deleteTaskTool())
             add(setTaskAlarmTool())
         }
         if (enableWebSearch) {

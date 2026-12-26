@@ -7,6 +7,8 @@ import com.chronos.ai.ai.isContextOverflowError
 import com.chronos.ai.ai.parseRetryAfterMillis
 import com.chronos.ai.ai.shouldFallbackToNonStream
 import com.chronos.ai.ai.requireSecureCloudUrl
+import com.chronos.ai.ai.estimatePromptTokens
+import com.chronos.ai.data.remote.dto.OpenAiMessage
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
@@ -66,6 +68,17 @@ class CloudStreamTest {
         try { requireSecureCloudUrl("http://api.example.com/v1"); fail("expected insecure url rejection") } catch (e: IllegalArgumentException) { assertTrue(e.message!!.contains("HTTPS")) }
         assertEquals("https://api.example.com/v1", requireSecureCloudUrl(" https://api.example.com/v1 "))
         assertEquals("http://127.0.0.1:8080/v1", requireSecureCloudUrl("http://127.0.0.1:8080/v1"))
+    }
+
+    @Test fun secureUrlRejectsCredentialsAndMalformedRemoteAddresses() {
+        try { requireSecureCloudUrl("https://user:pass@api.example.com/v1"); fail("expected userinfo rejection") } catch (e: IllegalArgumentException) { assertTrue(e.message!!.contains("用户名")) }
+        try { requireSecureCloudUrl("not a url"); fail("expected malformed url rejection") } catch (e: IllegalArgumentException) { assertTrue(e.message!!.contains("格式")) }
+        assertEquals("http://localhost:8080/v1", requireSecureCloudUrl("http://localhost:8080/v1"))
+        try { requireSecureCloudUrl("http://[::1]:8080/v1"); fail("IPv6 loopback is intentionally not allowed until cleartext policy supports it") } catch (e: IllegalArgumentException) { assertTrue(e.message!!.contains("HTTPS")) }
+        assertTrue(estimatePromptTokens("你好世界") >= 4)
+        assertTrue(estimatePromptTokens("hello world") >= 1)
+        val multimodal = OpenAiMessage.multimodal("看图", listOf("data:image/jpeg;base64,AAAA"))
+        assertTrue(estimatePromptTokens(listOf(multimodal)) >= 520)
     }
 
     @Test fun contextOverflowDetectionDoesNotTriggerOnRateLimit() {

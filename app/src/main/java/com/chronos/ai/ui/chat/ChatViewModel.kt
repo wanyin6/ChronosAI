@@ -14,6 +14,8 @@ import com.chronos.ai.ai.GeneratedTasksCardPayload
 import com.chronos.ai.ai.ProcessedAttachment
 import com.chronos.ai.data.local.datastore.AppPreferences
 import com.chronos.ai.data.local.entity.ChatCardType
+import com.chronos.ai.data.local.entity.CHRONOS_TURN_WRITE_COMMITTED_MARKER
+import com.chronos.ai.data.local.entity.hasCommittedTurnWrites
 import com.chronos.ai.data.local.entity.ChatMessageEntity
 import com.chronos.ai.data.local.entity.TaskEntity
 import com.chronos.ai.data.remote.OpenAiClientFactory
@@ -27,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import kotlinx.serialization.Serializable
 
 /**
@@ -36,8 +39,41 @@ import kotlinx.serialization.Serializable
 data class RolloverSummaryCardPayload(
     val summaryText: String,
     val previousSnapshots: List<TaskEntity> = emptyList(),
-    val affectedTaskIds: List<Long> = emptyList()
+    val affectedTaskIds: List<Long> = emptyList(),
+    val newSnapshots: List<TaskEntity> = emptyList()
 )
+
+/** Checks that the task is still the exact version written by the rollover. */
+internal fun canUndoSingleRollover(
+    current: TaskEntity,
+    previous: TaskEntity?,
+    expected: TaskEntity?,
+    today: LocalDate = LocalDate.now()
+): Boolean {
+    if (previous == null || current.id != previous.id) return false
+    if (current.scheduledDate == previous.scheduledDate && current.scheduledTime == previous.scheduledTime) return false
+    if (expected == null) {
+        // Legacy cards have no post-rollover snapshot. Only allow the one safe
+        // legacy shape produced by the old engine: same non-schedule fields and
+        // a move onto/after today with no time rewrite. New cards compare exact snapshots.
+        val legacyDateCompatible = current.scheduledDate >= today.toString()
+        return legacyDateCompatible &&
+            current.scheduledTime == previous.scheduledTime &&
+            current.title == previous.title &&
+            current.description == previous.description &&
+            current.taskType == previous.taskType &&
+            current.deadline == previous.deadline &&
+            current.status == previous.status &&
+            current.priority == previous.priority &&
+            current.alarmTime == previous.alarmTime &&
+            current.isStrongAlarm == previous.isStrongAlarm &&
+            current.projectGroup == previous.projectGroup &&
+            current.durationMinutes == previous.durationMinutes &&
+            current.priorityLocked == previous.priorityLocked &&
+            current.planWork == previous.planWork
+    }
+    return current.copy(updatedAt = 0L) == expected.copy(updatedAt = 0L)
+}
 
 data class AttachmentPreviewState(
     val isLoading: Boolean = true,
@@ -68,7 +104,8 @@ data class ChatUiState(
     val chatMode: ChatMode = ChatMode.SCHEDULE,
     val local: Boolean = true,
     val contextUsage: ContextUsageInfo = ContextUsageInfo(),
-    val isHandingOff: Boolean = false
+    val isHandingOff: Boolean = false,
+    val firstOutputReceived: Boolean = false
 )
 
 class ChatViewModel(
@@ -87,6 +124,7 @@ class ChatViewModel(
     private val attachmentPreviewsFlow = MutableStateFlow<Map<String, AttachmentPreviewState>>(emptyMap())
     private val chatModeFlow = MutableStateFlow(ChatMode.SCHEDULE)
     private val isHandingOffFlow = MutableStateFlow(false)
+    private val hasReceivedFirstOutput = MutableStateFlow(false)
 
     private var currentSendJob: Job? = null
     private var lastSentText: String = ""
@@ -105,7 +143,8 @@ class ChatViewModel(
         chatModeFlow,
         combine(aiOrchestrator.streamingContent, localOutput) { cloud, local -> local.ifEmpty { cloud } },
         isHandingOffFlow,
-        cloudUsageTracker.state
+        cloudUsageTracker.state,
+        hasReceivedFirstOutput
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val rawMessages = values[0] as List<ChatMessageEntity>
@@ -122,12 +161,13 @@ class ChatViewModel(
         val streamingText = values[8] as String
         val isHandingOff = values[9] as Boolean
         val cloudUsage = values[10] as CloudUsageSnapshot
+        val firstOutputReceived = values[11] as Boolean
         val taskMap = allTasks.associateBy { it.id }
         val contextUsage = aiOrchestrator.estimateContextUsage(
             allMessages = rawMessages,
             modelName = config.modelName,
-            lastPromptTokens = cloudUsage.lastRequestPromptTokens,
-            lastCompletionTokens = cloudUsage.lastRequestCompletionTokens,
+            lastPromptTokens = cloudUsage.lastContextInputTokens,
+            lastCompletionTokens = cloudUsage.lastContextOutputTokens,
             lastTurnTimestamp = cloudUsage.lastTurnTimestamp
         )
 
@@ -135,7 +175,10 @@ class ChatViewModel(
         val filtered = rawMessages.filter { msg ->
             msg.role == "user" || (msg.role == "assistant" && (!msg.content.isNullOrBlank() || msg.cardType != ChatCardType.NONE))
         }
-        val visibleMessages = filtered.mapIndexed { idx, msg ->
+        val visibleMessages = filtered.mapIndexed { idx, rawMsg ->
+            val msg = if (rawMsg.hasCommittedTurnWrites()) {
+                rawMsg.copy(content = rawMsg.content?.removeSuffix(CHRONOS_TURN_WRITE_COMMITTED_MARKER))
+            } else rawMsg
             when (msg.cardType) {
                 ChatCardType.GENERATED_TASKS -> {
                     val payload = msg.cardPayloadJson?.let {
@@ -168,6 +211,7 @@ class ChatViewModel(
                         replyText.contains("Cookie 已过期") ||
                             replyText.contains("重新进入「教务导入」")
                         )
+                    val safeToRetry = isErrorReply && !rawMsg.hasCommittedTurnWrites()
                     val canPromote = !isErrorReply &&
                         !isCourseSyncExpiredHint &&
                         msg.role == "assistant" &&
@@ -182,8 +226,8 @@ class ChatViewModel(
                         entity = msg,
                         promotableActivityPrompt = cleanActivityPrompt,
                         isErrorReply = isErrorReply,
-                        retryPrompt = if (isErrorReply) prevUserContent.takeIf { it.isNotBlank() } else null,
-                        retryUserMessageId = if (isErrorReply) prevUserMsg?.id else null,
+                        retryPrompt = if (safeToRetry) prevUserContent.takeIf { it.isNotBlank() } else null,
+                        retryUserMessageId = if (safeToRetry) prevUserMsg?.id else null,
                         isCourseSyncExpiredHint = isCourseSyncExpiredHint
                     )
                 }
@@ -201,13 +245,24 @@ class ChatViewModel(
             chatMode = chatMode,
             local = config.useLocalModel,
             contextUsage = contextUsage,
-            isHandingOff = isHandingOff
+            isHandingOff = isHandingOff,
+            firstOutputReceived = firstOutputReceived
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = ChatUiState()
     )
+
+    init {
+        viewModelScope.launch {
+            aiOrchestrator.streamingContent.collect { text ->
+                val visible = text.isNotBlank() && text != "正在思考推理过程…"
+                if (visible) hasReceivedFirstOutput.value = true
+                else if (isSendingFlow.value && text.isBlank()) hasReceivedFirstOutput.value = false
+            }
+        }
+    }
 
     fun setChatMode(mode: ChatMode) {
         chatModeFlow.value = mode
@@ -298,6 +353,7 @@ class ChatViewModel(
         localOutput.value = ""
         isSendingFlow.value = false
         statusHintFlow.value = null
+        hasReceivedFirstOutput.value = false
         aiOrchestrator.cancelStreaming()
     }
 
@@ -354,6 +410,7 @@ class ChatViewModel(
         val request = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val owner = coroutineContext.job
             isSendingFlow.value = true
+            hasReceivedFirstOutput.value = false
             statusHintFlow.value = when {
                 mode == ChatMode.ACTIVITY_CHECK && attachments.isNotEmpty() ->
                     "正在识别活动通知并核对课表与日程..."
@@ -372,7 +429,10 @@ class ChatViewModel(
                     preProcessedAttachments = preProcessed,
                     onLocalOutput = { text ->
                         viewModelScope.launch {
-                            if (currentSendJob === owner && owner.isActive) localOutput.value = text
+                            if (currentSendJob === owner && owner.isActive) {
+                                localOutput.value = text
+                                if (text.isNotBlank()) hasReceivedFirstOutput.value = true
+                            }
                         }
                     },
                     onLocalStage = { stage ->
@@ -385,6 +445,7 @@ class ChatViewModel(
                 if (currentSendJob === owner) {
                     isSendingFlow.value = false
                     localOutput.value = ""
+                    hasReceivedFirstOutput.value = false
                     statusHintFlow.value = null
                     currentSendJob = null
                 }
@@ -405,8 +466,36 @@ class ChatViewModel(
      */
     fun undoRollover(payload: RolloverSummaryCardPayload) {
         viewModelScope.launch {
-            payload.previousSnapshots.forEach { oldTask ->
-                scheduleRepository.updateTask(oldTask)
+            val oldById = payload.previousSnapshots.associateBy { it.id }
+            val expectedById = payload.newSnapshots.associateBy { it.id }
+            if (payload.previousSnapshots.isEmpty() || payload.affectedTaskIds.isEmpty()) {
+                statusHintFlow.value = "这次排期没有可撤销的完整记录"
+                return@launch
+            }
+            val affected = payload.affectedTaskIds.mapNotNull { scheduleRepository.getTaskById(it) }
+            if (affected.size != payload.affectedTaskIds.distinct().size) {
+                statusHintFlow.value = "部分任务已被删除，未自动覆盖其他修改"
+                return@launch
+            }
+            val changedAfterRollover = affected.any { current ->
+                val previous = oldById[current.id]
+                val expected = expectedById[current.id]
+                !canUndoSingleRollover(current, previous, expected)
+            }
+            if (changedAfterRollover) {
+                statusHintFlow.value = "部分任务之后已被修改，未自动覆盖，请手动调整"
+                return@launch
+            }
+            payload.affectedTaskIds.forEach { taskId ->
+                val current = scheduleRepository.getTaskById(taskId) ?: return@forEach
+                val oldTask = oldById[taskId] ?: return@forEach
+                // Restore only scheduled fields so completion, alarms and other edits remain intact.
+                scheduleRepository.updateTask(
+                    current.copy(
+                        scheduledDate = oldTask.scheduledDate,
+                        scheduledTime = oldTask.scheduledTime
+                    )
+                )
             }
             statusHintFlow.value = "已撤销本次排期微调"
         }

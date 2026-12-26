@@ -33,3 +33,14 @@ data class ChatMessageEntity(
     val cardPayloadJson: String? = null,  // 卡片序列化数据（如 taskIds 或撤销快照）
     val timestamp: Long = System.currentTimeMillis()
 )
+
+/**
+ * Local-only suffix stored in content after an error caused by a turn that
+ * already executed a write tool. It prevents the UI from blindly replaying
+ * non-idempotent writes. Existing rows and the database schema remain intact.
+ */
+internal const val CHRONOS_TURN_WRITE_COMMITTED_MARKER =
+    "\n\n[chronos:turn-write-committed]"
+
+internal fun ChatMessageEntity.hasCommittedTurnWrites(): Boolean =
+    role == "assistant" && content?.endsWith(CHRONOS_TURN_WRITE_COMMITTED_MARKER) == true

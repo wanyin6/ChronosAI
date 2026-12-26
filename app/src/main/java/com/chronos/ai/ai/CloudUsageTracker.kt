@@ -10,6 +10,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -39,6 +48,9 @@ data class CloudUsageSnapshot(
     val todayTotalCost: Double = 0.0,
     val todayRequestCount: Int = 0,
     val lastModelName: String = "",
+    val lastContextInputTokens: Int = 0,
+    val lastContextOutputTokens: Int = 0,
+    val lastElapsedMs: Long = 0L,
     val lastUpdatedTime: String = "",
     val lastTurnTimestamp: Long = 0L
 )
@@ -55,6 +67,9 @@ class CloudUsageTracker(
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val json = OpenAiClientFactory.json
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+    private val balanceRefreshLock = Mutex()
+    @Volatile private var lastKnownBalanceBefore: Double? = null
+    @Volatile private var pendingBalanceRefresh = false
 
     private val _state = MutableStateFlow(loadDailySnapshot())
     val state: StateFlow<CloudUsageSnapshot> = _state.asStateFlow()
@@ -65,6 +80,7 @@ class CloudUsageTracker(
         private const val KEY_TODAY_TOKENS = "today_tokens"
         private const val KEY_TODAY_COST = "today_cost_str"
         private const val KEY_TODAY_COUNT = "today_count"
+        private const val BALANCE_PROBE_TIMEOUT_MS = 8_000L
     }
 
     private fun loadDailySnapshot(): CloudUsageSnapshot {
@@ -106,28 +122,67 @@ class CloudUsageTracker(
     }
 
     suspend fun refreshBalance(): Result<Double> = withContext(Dispatchers.IO) {
+        balanceRefreshLock.withLock {
         val config = appPreferences.getConfig()
         if (config.useLocalModel || config.apiKey.isBlank()) {
             return@withContext Result.failure(IllegalStateException("当前未启用云端 API Key"))
         }
 
+        val safeBaseUrl = try {
+            requireSecureCloudUrl(config.apiBaseUrl)
+        } catch (e: IllegalArgumentException) {
+            return@withContext Result.failure(e)
+        }
+
         _state.update { it.copy(isRefreshingBalance = true) }
 
-        val origin = OpenAiClientFactory.resolveApiOrigin(config.apiBaseUrl)
+        val origin = OpenAiClientFactory.resolveApiOrigin(safeBaseUrl)
         val hostLabel = origin.removePrefix("https://").removePrefix("http://").substringBefore("/")
         val auth = "Bearer ${config.apiKey.trim()}"
         val nowStr = LocalTime.now().format(timeFormatter)
 
-        val candidates = listOf(
-            fetchSub2ApiUsage(origin, auth, hostLabel, "/api/v1/usage"),
-            fetchSub2ApiUsage(origin, auth, hostLabel, "/v1/usage"),
-            fetchDeepSeekBalance(origin, auth, hostLabel),
-            fetchKimiBalance(origin, auth, hostLabel),
-            fetchOneApiBalance(origin, auth, hostLabel),
-            fetchSiliconFlowBalance(origin, auth, hostLabel)
-        )
-        val parsed = candidates.firstOrNull { it != null }
+        // Probe known providers concurrently and stop at the first successful
+        // answer. Each endpoint has its own deadline and the sibling requests are
+        // cancelled, so an unsupported/slow endpoint cannot keep the balance
+        // panel spinning.
+        val parsed = supervisorScope {
+            val probes = listOf<suspend () -> ParsedBalance?>(
+                { fetchSub2ApiUsage(origin, auth, hostLabel, "/api/v1/usage") },
+                { fetchSub2ApiUsage(origin, auth, hostLabel, "/v1/usage") },
+                { fetchDeepSeekBalance(origin, auth, hostLabel) },
+                { fetchKimiBalance(origin, auth, hostLabel) },
+                { fetchOneApiBalance(origin, auth, hostLabel) },
+                { fetchSiliconFlowBalance(origin, auth, hostLabel) }
+            )
+            val pending: List<Deferred<ParsedBalance?>> = probes.map { probe ->
+                async {
+                    withTimeoutOrNull(BALANCE_PROBE_TIMEOUT_MS) { probe() }
+                }
+            }
+            var found: ParsedBalance? = null
+            val remaining = pending.toMutableList()
+            while (remaining.isNotEmpty()) {
+                val candidate = select<ParsedBalance?> {
+                    remaining.forEach { deferred ->
+                        deferred.onAwait { it }
+                    }
+                }
+                remaining.removeAll { it.isCompleted }
+                if (candidate != null && found == null) {
+                    found = candidate
+                    pending.forEach { it.cancel() }
+                    break
+                }
+            }
+            found
+        }
         if (parsed != null) {
+            val before = lastKnownBalanceBefore
+            val realDelta = if (pendingBalanceRefresh && before != null) {
+                (before - parsed.totalBalance).takeIf { it > 0.00001 }
+            } else null
+            pendingBalanceRefresh = false
+            lastKnownBalanceBefore = null
             _state.update {
                 it.copy(
                     balanceAvailable = true,
@@ -138,6 +193,7 @@ class CloudUsageTracker(
                     balanceDetailLine = parsed.detailLine.orEmpty(),
                     balanceProviderHint = parsed.providerHint,
                     isRefreshingBalance = false,
+                    lastRequestBalanceDelta = realDelta ?: it.lastRequestBalanceDelta,
                     lastUpdatedTime = nowStr
                 )
             }
@@ -154,6 +210,12 @@ class CloudUsageTracker(
             )
         }
         Result.failure(IllegalStateException("当前服务商不支持标准余额查询接口"))
+        }
+    }
+
+    /** Refresh after a turn when the user opens the balance panel. */
+    suspend fun refreshAfterTurnIfPending() {
+        if (pendingBalanceRefresh) refreshBalance()
     }
 
     suspend fun recordTurnUsage(
@@ -161,7 +223,10 @@ class CloudUsageTracker(
         promptTokens: Int,
         completionTokens: Int,
         cacheHitTokens: Int,
-        balanceBefore: Double?
+        balanceBefore: Double?,
+        contextInputTokens: Int = promptTokens,
+        contextOutputTokens: Int = completionTokens,
+        elapsedMs: Long = 0L
     ) {
         ensureCurrentDayReset()
 
@@ -198,18 +263,18 @@ class CloudUsageTracker(
                 todayTotalCost = newTodayCost,
                 todayRequestCount = newTodayCount,
                 lastModelName = modelName,
+                lastContextInputTokens = contextInputTokens,
+                lastContextOutputTokens = contextOutputTokens,
+                lastElapsedMs = elapsedMs,
                 lastUpdatedTime = nowStr,
                 lastTurnTimestamp = nowTs
             )
         }
 
-        // 刷新一次最新余额并计算真实扣费差值
-        val refreshed = refreshBalance().getOrNull()
-        if (balanceBefore != null && refreshed != null) {
-            val delta = balanceBefore - refreshed
-            if (delta > 0.00001) {
-                _state.update { it.copy(lastRequestBalanceDelta = delta) }
-            }
+        // A slow provider balance endpoint must never keep the chat in "sending" state.
+        if (balanceBefore != null) {
+            lastKnownBalanceBefore = balanceBefore
+            pendingBalanceRefresh = true
         }
     }
 
@@ -350,10 +415,14 @@ class CloudUsageTracker(
     }
 
     private suspend fun safeGetJson(url: String, auth: String): String? {
-        return runCatching {
+        return try {
             val resp = apiService.getRawJson(fullUrl = url, authorization = auth)
             if (resp.isSuccessful) resp.body()?.string() else null
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun estimateCostCny(

@@ -9,6 +9,7 @@ import com.chronos.ai.data.repository.ScheduleRepository
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
@@ -22,6 +23,7 @@ import kotlinx.serialization.json.put
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -62,7 +64,6 @@ class ToolExecutor(
                 ToolRegistry.TOOL_GET_SCHEDULE_AND_TASKS -> handleGetScheduleAndTasks(toolCallId, argsObj)
                 ToolRegistry.TOOL_CREATE_TASKS -> handleCreateTasks(toolCallId, argsObj)
                 ToolRegistry.TOOL_UPDATE_TASK -> handleUpdateTask(toolCallId, argsObj)
-                ToolRegistry.TOOL_DELETE_TASK -> handleDeleteTask(toolCallId, argsObj)
                 ToolRegistry.TOOL_SET_TASK_ALARM -> handleSetTaskAlarm(toolCallId, argsObj)
                 ToolRegistry.TOOL_WEB_SEARCH -> handleWebSearch(toolCallId, argsObj)
                 else -> errorResult(toolCallId, toolName, "未知工具名称: $toolName")
@@ -78,9 +79,22 @@ class ToolExecutor(
         toolCallId: String,
         args: JsonObject
     ): ToolExecutionResult {
-        val today = LocalDate.now().toString()
-        val startDate = args.str("start_date") ?: today
-        val endDate = args.str("end_date") ?: LocalDate.parse(startDate).plusDays(6).toString()
+        val today = LocalDate.now()
+        val start = parseStrictDate(args.str("start_date"))
+            ?: return errorResult(toolCallId, ToolRegistry.TOOL_GET_SCHEDULE_AND_TASKS, "start_date 必须是有效的 YYYY-MM-DD 日期")
+        val end = parseStrictDate(args.str("end_date"))
+            ?: return errorResult(toolCallId, ToolRegistry.TOOL_GET_SCHEDULE_AND_TASKS, "end_date 必须是有效的 YYYY-MM-DD 日期")
+        if (end.isBefore(start)) {
+            return errorResult(toolCallId, ToolRegistry.TOOL_GET_SCHEDULE_AND_TASKS, "end_date 不能早于 start_date")
+        }
+        if (end.isAfter(start.plusDays(30))) {
+            return errorResult(toolCallId, ToolRegistry.TOOL_GET_SCHEDULE_AND_TASKS, "一次最多查询 31 天，请缩小日期范围")
+        }
+        if (start.isBefore(today.minusYears(2)) || start.isAfter(today.plusYears(2))) {
+            return errorResult(toolCallId, ToolRegistry.TOOL_GET_SCHEDULE_AND_TASKS, "日期范围超出允许的日程窗口")
+        }
+        val startDate = start.toString()
+        val endDate = end.toString()
 
         val snapshots = scheduleRepository.getScheduleAndTasksInRange(startDate, endDate)
         val payload = buildJsonObject {
@@ -140,22 +154,40 @@ class ToolExecutor(
         if (tasksArray.isEmpty()) {
             return errorResult(toolCallId, ToolRegistry.TOOL_CREATE_TASKS, "tasks_list 不能为空")
         }
+        if (tasksArray.size > 60) {
+            return errorResult(toolCallId, ToolRegistry.TOOL_CREATE_TASKS, "单次最多创建 60 个任务，请拆分成更小批次")
+        }
+        val today = LocalDate.now()
+        val minDate = today.minusYears(2)
+        val maxDate = today.plusYears(2)
 
         val entities = tasksArray.mapNotNull { item ->
             val obj = runCatching { item.jsonObject }.getOrNull() ?: return@mapNotNull null
-            val title = obj.str("title")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val scheduledDate = normalizeDate(obj.str("scheduled_date"))
-            val deadlineMillis = parseFlexibleTimestamp(obj["deadline"])
-            val alarmMillis = parseFlexibleTimestamp(obj["alarm_time"])
+            val title = obj.str("title")?.trim()?.takeIf { it.isNotBlank() && it.length <= 500 }
+                ?: return@mapNotNull null
+            val scheduledDate = parseStrictDate(obj.str("scheduled_date"))?.toString()
+                ?: return@mapNotNull null
+            if (scheduledDate < minDate.toString() || scheduledDate > maxDate.toString()) return@mapNotNull null
+            val deadlineMillis = obj["deadline"]?.let { parseFlexibleTimestamp(it) }
+            val alarmMillis = obj["alarm_time"]?.let { parseFlexibleTimestamp(it) }
+            if (!obj.isNullOrMissing("deadline") && deadlineMillis == null) return@mapNotNull null
+            if (!obj.isNullOrMissing("alarm_time") && alarmMillis == null) return@mapNotNull null
+            if (deadlineMillis != null && scheduledDate > Instant.ofEpochMilli(deadlineMillis)
+                    .atZone(zoneId).toLocalDate().toString()) return@mapNotNull null
+            if (deadlineMillis != null &&
+                Instant.ofEpochMilli(deadlineMillis).atZone(zoneId).toLocalDate() > maxDate) return@mapNotNull null
+            val scheduledTime = obj.str("scheduled_time")?.takeIf { it.isNotBlank() }
+            if (scheduledTime != null && parseStrictTime(scheduledTime) == null) return@mapNotNull null
+            if (alarmMillis != null && alarmMillis <= System.currentTimeMillis()) return@mapNotNull null
             val priority = parsePriority(obj.str("priority"))
             val taskType = parseTaskType(obj.str("task_type"))
 
             TaskEntity(
                 title = title,
-                description = obj.str("description") ?: "",
+                description = (obj.str("description") ?: "").take(20_000),
                 taskType = taskType,
                 scheduledDate = scheduledDate,
-                scheduledTime = obj.str("scheduled_time")?.takeIf { it.isNotBlank() },
+                scheduledTime = scheduledTime,
                 deadline = deadlineMillis,
                 status = TaskStatus.TODO,
                 priority = priority,
@@ -165,8 +197,12 @@ class ToolExecutor(
             )
         }
 
-        if (entities.isEmpty()) {
-            return errorResult(toolCallId, ToolRegistry.TOOL_CREATE_TASKS, "未解析出有效任务项，请检查 title 与 scheduled_date")
+        if (entities.size != tasksArray.size) {
+            return errorResult(
+                toolCallId,
+                ToolRegistry.TOOL_CREATE_TASKS,
+                "有 ${tasksArray.size - entities.size} 项任务参数无效（日期、时间、标题或截止时间）。未写入任何任务，请修正后重试"
+            )
         }
 
         val saved = scheduleRepository.createTasksWithAutoAlarm(entities)
@@ -206,17 +242,64 @@ class ToolExecutor(
 
         val existing = scheduleRepository.getTaskById(taskId)
             ?: return errorResult(toolCallId, ToolRegistry.TOOL_UPDATE_TASK, "未找到 ID=$taskId 的任务")
+        val nextTitle = fields.str("title")?.let { raw ->
+            raw.trim().takeIf { it.isNotBlank() && it.length <= 500 }
+                ?: return errorResult(toolCallId, ToolRegistry.TOOL_UPDATE_TASK, "title 不能为空且不能超过 500 字")
+        } ?: existing.title
+        val nextDate = if (fields.containsKey("scheduled_date")) {
+            parseStrictDate(fields.str("scheduled_date"))?.takeIf {
+                it >= LocalDate.now().minusYears(2) && it <= LocalDate.now().plusYears(2)
+            }
+                ?: return errorResult(toolCallId, ToolRegistry.TOOL_UPDATE_TASK, "scheduled_date 必须是有效的 YYYY-MM-DD 日期")
+        } else parseStrictDate(existing.scheduledDate)
+            ?: return errorResult(toolCallId, ToolRegistry.TOOL_UPDATE_TASK, "现有任务日期无效，请先手动修正")
+        val nextTime: String? = if (fields.containsKey("scheduled_time")) {
+            val raw = fields.str("scheduled_time")?.trim()
+            if (raw.isNullOrEmpty()) null else {
+                parseStrictTime(raw)?.toString()
+                    ?: return errorResult(toolCallId, ToolRegistry.TOOL_UPDATE_TASK, "scheduled_time 必须是 HH:mm 格式")
+            }
+        } else existing.scheduledTime
+        val nextDeadline = if (fields.containsKey("deadline")) {
+            fields["deadline"]?.let { parseFlexibleTimestamp(it) }
+                ?: if (fields["deadline"] != null && fields["deadline"]?.toString() != "null") {
+                    return errorResult(toolCallId, ToolRegistry.TOOL_UPDATE_TASK, "deadline 格式无效")
+                } else null
+        } else existing.deadline
+        if (nextDeadline != null && nextDate.toString() > Instant.ofEpochMilli(nextDeadline)
+                .atZone(zoneId).toLocalDate().toString()) {
+            return errorResult(toolCallId, ToolRegistry.TOOL_UPDATE_TASK, "任务计划日期不能晚于截止日期")
+        }
+        val fieldsStatus = fields.str("status")?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+        val nextStatus = if (fieldsStatus != null) {
+            enumOrNull<TaskStatus>(fieldsStatus)
+                ?: return errorResult(toolCallId, ToolRegistry.TOOL_UPDATE_TASK, "status 必须是 TODO / DONE / MISSED")
+        } else existing.status
+        val fieldsType = fields.str("task_type")?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+        val nextType = if (fieldsType != null) {
+            enumOrNull<TaskType>(fieldsType)
+                ?: return errorResult(toolCallId, ToolRegistry.TOOL_UPDATE_TASK, "task_type 必须是 HABIT / PROJECT / ONE_OFF")
+        } else existing.taskType
+        val fieldsPriority = fields.str("priority")?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+        val nextPriority = if (existing.priorityLocked) existing.priority else if (fieldsPriority != null) {
+            enumOrNull<TaskPriority>(fieldsPriority)
+                ?: return errorResult(toolCallId, ToolRegistry.TOOL_UPDATE_TASK, "priority 必须是 LOW / NORMAL / HIGH / REDLINE")
+        } else existing.priority
+        val nextDescription = fields.str("description")?.take(20_000) ?: existing.description
+        val nextGroup = if (fields.containsKey("project_group")) {
+            fields.str("project_group")?.take(200)
+        } else existing.projectGroup
 
         val updated = existing.copy(
-            title = fields.str("title") ?: existing.title,
-            description = fields.str("description") ?: existing.description,
-            taskType = fields.str("task_type")?.let { parseTaskType(it) } ?: existing.taskType,
-            scheduledDate = fields.str("scheduled_date")?.let { normalizeDate(it) } ?: existing.scheduledDate,
-            scheduledTime = if (fields.containsKey("scheduled_time")) fields.str("scheduled_time") else existing.scheduledTime,
-            deadline = if (fields.containsKey("deadline")) parseFlexibleTimestamp(fields["deadline"]) else existing.deadline,
-            status = fields.str("status")?.let { parseTaskStatus(it) } ?: existing.status,
-            priority = if (existing.priorityLocked) existing.priority else fields.str("priority")?.let { parsePriority(it) } ?: existing.priority,
-            projectGroup = if (fields.containsKey("project_group")) fields.str("project_group") else existing.projectGroup
+            title = nextTitle,
+            description = nextDescription,
+            taskType = nextType,
+            scheduledDate = nextDate.toString(),
+            scheduledTime = nextTime,
+            deadline = nextDeadline,
+            status = nextStatus,
+            priority = nextPriority,
+            projectGroup = nextGroup
         )
 
         scheduleRepository.updateTask(updated)
@@ -259,8 +342,15 @@ class ToolExecutor(
     ): ToolExecutionResult {
         val taskId = args.long("task_id")
             ?: return errorResult(toolCallId, ToolRegistry.TOOL_SET_TASK_ALARM, "缺少合法的 task_id")
-        val triggerMillis = parseFlexibleTimestamp(args["trigger_timestamp"])
+        val triggerMillis = args["trigger_timestamp"]?.let { parseFlexibleTimestamp(it) }
             ?: return errorResult(toolCallId, ToolRegistry.TOOL_SET_TASK_ALARM, "trigger_timestamp 格式无效")
+        val now = System.currentTimeMillis()
+        if (triggerMillis <= now) {
+            return errorResult(toolCallId, ToolRegistry.TOOL_SET_TASK_ALARM, "闹钟时间必须晚于当前时间")
+        }
+        if (triggerMillis > now + 366L * 24 * 60 * 60 * 1000L) {
+            return errorResult(toolCallId, ToolRegistry.TOOL_SET_TASK_ALARM, "闹钟时间不能超过一年以后")
+        }
         val isStrong = args.bool("is_strong_alarm") ?: true
 
         val updated = scheduleRepository.setTaskAlarm(taskId, triggerMillis, isStrong)
@@ -337,6 +427,26 @@ class ToolExecutor(
         val primitive = this[key] as? JsonPrimitive ?: return null
         return primitive.booleanOrNull ?: primitive.contentOrNull?.trim()?.toBooleanStrictOrNull()
     }
+
+    private fun JsonObject.isNullOrMissing(key: String): Boolean {
+        val element = this[key] ?: return true
+        return element is JsonNull || (element as? JsonPrimitive)?.contentOrNull?.trim()?.isEmpty() == true
+    }
+
+    private fun parseStrictDate(raw: String?): LocalDate? {
+        val value = raw?.trim().orEmpty()
+        if (!Regex("\\d{4}-\\d{2}-\\d{2}").matches(value)) return null
+        return runCatching { LocalDate.parse(value) }.getOrNull()
+    }
+
+    private fun parseStrictTime(raw: String): LocalTime? {
+        val value = raw.trim()
+        if (!Regex("\\d{2}:\\d{2}").matches(value)) return null
+        return runCatching { LocalTime.parse(value) }.getOrNull()
+    }
+
+    private inline fun <reified T : Enum<T>> enumOrNull(name: String): T? =
+        enumValues<T>().firstOrNull { it.name == name }
 
     private fun normalizeDate(raw: String?): String {
         if (raw.isNullOrBlank()) return LocalDate.now().toString()

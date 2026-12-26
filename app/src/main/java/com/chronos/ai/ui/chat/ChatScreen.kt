@@ -302,7 +302,7 @@ fun ChatScreen(
                 val usedK = if (ctxUsage.usedTokens >= 1000) String.format(java.util.Locale.US, "%.1fk", ctxUsage.usedTokens / 1000f) else "${ctxUsage.usedTokens}"
                 val maxK = if (ctxUsage.maxTokens >= 1_000_000) "1M" else "${ctxUsage.maxTokens / 1000}k"
                 Text(
-                    text = "上下文 $usedK/$maxK (${ctxUsage.percent}%)",
+                    text = "上下文 ${if (ctxUsage.isEstimated) "约 " else ""}$usedK/$maxK (${ctxUsage.percent}%)",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (ctxUsage.percent >= 75) ctxColor else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -380,11 +380,11 @@ fun ChatScreen(
                                         style = MaterialTheme.typography.bodyMedium
                                     )
                                 }
-                                if (!uiState.local) CloudStreamingBar { viewModel.cancelCurrentGeneration() }
+                                if (!uiState.local) CloudStreamingBar(uiState.firstOutputReceived) { viewModel.cancelCurrentGeneration() }
                             }
                         }
                     } else if (uiState.isSending && !uiState.local) {
-                        item(key = "loading_indicator") { CloudStreamingBar { viewModel.cancelCurrentGeneration() } }
+                        item(key = "loading_indicator") { CloudStreamingBar(uiState.firstOutputReceived) { viewModel.cancelCurrentGeneration() } }
                     }
                 }
             }
@@ -799,8 +799,8 @@ private fun ChatBubbleItem(
             }
         }
 
-        // 报错消息提供“一键重试”按钮
-        if (item.isErrorReply) {
+        // 只有未执行任何写操作、且已准备好重试内容时才显示“一键重试”。
+        if (item.isErrorReply && item.retryPrompt != null) {
             Spacer(Modifier.height(6.dp))
             OutlinedButton(
                 onClick = { onRetryError(item.entity.id, item.retryUserMessageId, item.retryPrompt) },
@@ -1296,7 +1296,7 @@ private fun resolveAttachment(context: Context, uri: Uri, forceImage: Boolean): 
 }
 
 @Composable
-private fun StreamingWaitBar(stage: String?, stop: () -> Unit, cloud: Boolean = false) {
+private fun StreamingWaitBar(stage: String?, stop: () -> Unit, cloud: Boolean = false, firstOutputReceived: Boolean = false) {
     var elapsed by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) {
         val start = android.os.SystemClock.elapsedRealtime()
@@ -1311,7 +1311,8 @@ private fun StreamingWaitBar(stage: String?, stop: () -> Unit, cloud: Boolean = 
             CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text((stage ?: if (cloud) "正在连接云端模型" else "准备中") + " · " + elapsed + " 秒",style=MaterialTheme.typography.labelLarge)
+                val cloudStage = if (firstOutputReceived) "正在接收云端回复" else "正在连接云端模型，等待首段回复"
+                Text((stage ?: if (cloud) cloudStage else "准备中") + " · " + elapsed + " 秒",style=MaterialTheme.typography.labelLarge)
                 if (elapsed >= 12L) Text("可随时停止，无需重新打开应用。",style=MaterialTheme.typography.bodySmall)
             }
             TextButton(onClick=stop) { Text("停止生成") }
@@ -1320,7 +1321,7 @@ private fun StreamingWaitBar(stage: String?, stop: () -> Unit, cloud: Boolean = 
 }
 
 @Composable
-private fun CloudStreamingBar(stop: () -> Unit) = StreamingWaitBar(null, stop, cloud = true)
+private fun CloudStreamingBar(firstOutputReceived: Boolean, stop: () -> Unit) = StreamingWaitBar(null, stop, cloud = true, firstOutputReceived = firstOutputReceived)
 
 @Composable
 private fun LocalWaitBar(stage: String?, stop: () -> Unit) = StreamingWaitBar(stage, stop)

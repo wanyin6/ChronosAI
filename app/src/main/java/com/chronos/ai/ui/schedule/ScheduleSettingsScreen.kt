@@ -1022,6 +1022,11 @@ private fun SettingsTab(
                         Text("测试连通性")
                     }
                 }
+                Text(
+                    text = "地址须使用 HTTPS（本机调试可用 localhost）。API Key 仅在本机系统安全存储中保存，不会进入备份或课表。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
                 uiState.testResultMessage?.let { msg ->
                     Text(

@@ -219,10 +219,11 @@ fun WhaleBalanceWidget(
                     "约¥${String.format(Locale.US, "%.4f", usageState.lastRequestCost)}"
                 }
                 val totalTok = usageState.lastRequestPromptTokens + usageState.lastRequestCompletionTokens
+                val timePart = if (usageState.lastElapsedMs > 0L) " · ${usageState.lastElapsedMs / 1000.0}s" else ""
                 turnToastText = if (hitRate > 0) {
-                    "本轮 $costStr · 缓存$hitRate%"
+                    "本轮 $costStr · 缓存$hitRate%$timePart"
                 } else {
-                    "本轮 $costStr · ${totalTok}tok"
+                    "本轮 $costStr · ${totalTok}tok$timePart"
                 }
                 delay(3500L)
                 if (lastSeenTurnTs == ts) {
@@ -615,7 +616,7 @@ private fun WhaleUsageDetailCard(
                     ) {
                         Text("上下文窗口", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = textPrimary)
                         Text(
-                            text = "${formatTokensCompact(contextUsage.usedTokens)} / ${formatTokensCompact(contextUsage.maxTokens)} (${contextUsage.percent}%)",
+                            text = "${if (contextUsage.isEstimated) "约 " else ""}${formatTokensCompact(contextUsage.usedTokens)} / ${formatTokensCompact(contextUsage.maxTokens)} (${contextUsage.percent}%)",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = ctxColor
@@ -636,7 +637,8 @@ private fun WhaleUsageDetailCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "当前活跃 ${contextUsage.activeMessageCount} 条 · 达 75% 自动交接",
+                            text = "当前活跃 ${contextUsage.activeMessageCount} 条 · 达 75% 自动交接" +
+                                if (contextUsage.lastTurnOutputTokens > 0) " · 末轮输出 ${contextUsage.lastTurnOutputTokens} tok" else "",
                             style = MaterialTheme.typography.labelSmall,
                             color = textMuted
                         )
@@ -729,8 +731,9 @@ private fun WhaleUsageDetailCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 DarkMetricChip(
-                    label = "输入 / 输出",
-                    value = "${usageState.lastRequestPromptTokens} / ${usageState.lastRequestCompletionTokens}",
+                    label = if (usageState.lastElapsedMs > 0) "累计输入 / 输出 · 耗时" else "累计输入 / 输出",
+                    value = "${usageState.lastRequestPromptTokens} / ${usageState.lastRequestCompletionTokens}" +
+                        if (usageState.lastElapsedMs > 0) " · ${usageState.lastElapsedMs / 1000.0}s" else "",
                     modifier = Modifier.weight(1f)
                 )
                 DarkMetricChip(

@@ -132,11 +132,4 @@ internal class CloudReplyAccumulator {
     }
 }
 
-internal fun requireSecureCloudUrl(rawBaseUrl: String): String {
-    val trimmed = rawBaseUrl.trim()
-    val secure = trimmed.startsWith("https://", ignoreCase = true) ||
-        trimmed.startsWith("http://localhost", ignoreCase = true) ||
-        trimmed.startsWith("http://127.0.0.1", ignoreCase = true)
-    if (!secure) throw IllegalArgumentException("为防止 API Key 明文传输，Base URL 必须使用 HTTPS（本机调试地址除外）。")
-    return trimmed
-}
+internal fun requireSecureCloudUrl(rawBaseUrl: String): String = com.chronos.ai.data.remote.requireSecureCloudUrl(rawBaseUrl)

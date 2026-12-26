@@ -10,6 +10,9 @@ import com.chronos.ai.data.local.security.SchoolCredentialStore
 import com.chronos.ai.data.remote.OpenAiClientFactory
 import com.chronos.ai.data.repository.ScheduleRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -21,6 +24,8 @@ import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody
+import okio.Buffer
 import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.spec.RSAPublicKeySpec
@@ -50,6 +55,7 @@ class CourseSyncEngine(
     companion object {
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+        private const val MAX_RESPONSE_BYTES = 4_000_000L
     }
 
     /**
@@ -108,8 +114,10 @@ class CourseSyncEngine(
                     return@withContext Result.failure(IllegalStateException("访问教务登录页失败 (HTTP ${resp.code})"))
                 }
                 sessionCookie = mergeCookies(sessionCookie, resp.headers("Set-Cookie"))
-                loginHtml = resp.body?.string().orEmpty()
+                loginHtml = resp.body?.readTextWithSizeLimit().orEmpty()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             return@withContext Result.failure(IllegalStateException("连接学校教务系统失败：${e.message}", e))
         }
@@ -140,18 +148,22 @@ class CourseSyncEngine(
                     return@withContext Result.failure(IllegalStateException("获取教务加密公钥失败 (HTTP ${resp.code})"))
                 }
                 sessionCookie = mergeCookies(sessionCookie, resp.headers("Set-Cookie"))
-                pubKeyJson = resp.body?.string().orEmpty()
+                pubKeyJson = resp.body?.readTextWithSizeLimit().orEmpty()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             return@withContext Result.failure(IllegalStateException("获取教务公钥异常：${e.message}", e))
         }
 
-        val encryptedPwd = runCatching {
+        val encryptedPwd = try {
             val keyObj = json.parseToJsonElement(pubKeyJson).jsonObject
             val modulus = keyObj.str("modulus") ?: error("缺少 modulus")
             val exponent = keyObj.str("exponent") ?: error("缺少 exponent")
             encryptZfPassword(password, modulus, exponent)
-        }.getOrElse { err ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Exception) {
             return@withContext Result.failure(IllegalStateException("教务密码加密失败：${err.message}", err))
         }
 
@@ -160,7 +172,6 @@ class CourseSyncEngine(
             .add("csrftoken", csrfToken)
             .add("language", "zh_CN")
             .add("yhm", studentId.trim())
-            .add("mm", encryptedPwd)
             .add("mm", encryptedPwd)
             .build()
 
@@ -181,8 +192,10 @@ class CourseSyncEngine(
                 postStatusCode = resp.code
                 sessionCookie = mergeCookies(sessionCookie, resp.headers("Set-Cookie"))
                 redirectLocation = resp.header("Location")
-                postBody = resp.body?.string().orEmpty()
+                postBody = resp.body?.readTextWithSizeLimit().orEmpty()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             return@withContext Result.failure(IllegalStateException("提交教务登录请求失败：${e.message}", e))
         }
@@ -206,7 +219,7 @@ class CourseSyncEngine(
         } else {
             "$origin${if (redirectLocation!!.startsWith("/")) "" else "/"}$redirectLocation"
         }
-        runCatching {
+        try {
             require(com.chronos.ai.data.local.security.isSchoolUrl(followUrl))
             val followReq = Request.Builder()
                 .url(followUrl)
@@ -217,6 +230,11 @@ class CourseSyncEngine(
             noRedirectClient.newCall(followReq).execute().use { resp ->
                 sessionCookie = mergeCookies(sessionCookie, resp.headers("Set-Cookie"))
             }
+
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The redirect target is optional; keep the cookies already obtained.
         }
 
         appPreferences.saveSchoolSession(cookie = sessionCookie)
@@ -224,6 +242,7 @@ class CourseSyncEngine(
     }
 
     suspend fun syncCoursesNow(isAuto: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
         val config = appPreferences.getConfig()
         if (isAuto && !config.autoSyncCoursesEnabled) {
             return@withContext Result.success("自动同步已关闭")
@@ -348,6 +367,7 @@ class CourseSyncEngine(
         targetUrl: String,
         cookie: String
     ): Result<SchedulePageFetch> {
+        currentCoroutineContext().ensureActive()
         val request = Request.Builder()
             .url(targetUrl)
             .header("Cookie", cookie)
@@ -355,8 +375,13 @@ class CourseSyncEngine(
             .get()
             .build()
 
-        val response = runCatching { client.newCall(request).execute() }
-            .getOrElse { return Result.failure(it) }
+        val response = try {
+            client.newCall(request).execute()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
 
         var latestCookie = cookie
         val htmlBody: String
@@ -372,7 +397,7 @@ class CourseSyncEngine(
             if (!resp.isSuccessful) {
                 return Result.failure(IllegalStateException("教务服务器返回 HTTP ${resp.code}"))
             }
-            htmlBody = resp.body?.string().orEmpty()
+            htmlBody = resp.body?.readTextWithSizeLimit().orEmpty()
         }
 
         val cleanText = stripHtml(htmlBody)
@@ -401,6 +426,25 @@ class CourseSyncEngine(
         }
     }
 
+    /**
+     * Reads a school response with a hard byte cap. [ResponseBody.string] would
+     * buffer an unbounded response before the app has a chance to reject it.
+     */
+    private fun ResponseBody.readTextWithSizeLimit(): String {
+        val declared = contentLength()
+        if (declared > MAX_RESPONSE_BYTES) throw java.io.IOException("教务服务器返回内容过大")
+        val bounded = Buffer()
+        val source = source()
+        var remaining = MAX_RESPONSE_BYTES + 1L
+        while (remaining > 0) {
+            val read = source.read(bounded, minOf(8_192L, remaining))
+            if (read == -1L) break
+            remaining -= read
+        }
+        if (bounded.size > MAX_RESPONSE_BYTES) throw java.io.IOException("教务服务器返回内容过大")
+        return bounded.readUtf8()
+    }
+
     private fun encryptZfPassword(password: String, modulusB64: String, exponentB64: String): String {
         val modBytes = Base64.decode(modulusB64, Base64.DEFAULT)
         val expBytes = Base64.decode(exponentB64, Base64.DEFAULT)
@@ -421,6 +465,7 @@ class CourseSyncEngine(
         overrideXnm: String? = null,
         overrideXqm: String? = null
     ): Result<List<CourseEntity>> = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
         if (cookie.isBlank()) {
             return@withContext Result.failure(IllegalStateException("未检测到登录 Cookie，请先完成教务登录"))
         }
@@ -435,15 +480,19 @@ class CourseSyncEngine(
         val (xnm, xqm) = if (!overrideXnm.isNullOrBlank() && !overrideXqm.isNullOrBlank()) {
             overrideXnm to overrideXqm
         } else {
-            val indexHtml = runCatching {
+            val indexHtml = try {
                 client.newCall(
                     Request.Builder()
                         .url(refererUrl)
                         .header("Cookie", cookie)
                         .get()
                         .build()
-                ).execute().use { it.body?.string().orEmpty() }
-            }.getOrDefault("")
+                ).execute().use { it.body?.readTextWithSizeLimit().orEmpty() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ""
+            }
             extractOrGuessSemester(indexHtml)
         }
 
@@ -463,14 +512,16 @@ class CourseSyncEngine(
             .post(formBody)
             .build()
 
-        val respBody = runCatching {
+        val respBody = try {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext Result.failure(IllegalStateException("教务接口返回 HTTP ${resp.code}"))
                 }
-                resp.body?.string().orEmpty()
+                resp.body?.readTextWithSizeLimit().orEmpty()
             }
-        }.getOrElse { err ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Exception) {
             return@withContext Result.failure(IllegalStateException("请求正方课表接口失败：${err.message}", err))
         }
 
@@ -516,7 +567,7 @@ class CourseSyncEngine(
         val respBody = runCatching {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                resp.body?.string()
+                resp.body?.readTextWithSizeLimit()
             }
         }.getOrNull() ?: return null
 

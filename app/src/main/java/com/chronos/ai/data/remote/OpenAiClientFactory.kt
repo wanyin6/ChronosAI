@@ -45,12 +45,22 @@ object OpenAiClientFactory {
             .build()
     }
 
-    fun createService(): OpenAiApiService {
-        val okHttpClient = createOkHttpClient()
+    /** Short-lived client for optional balance probes; chat keeps its longer timeouts. */
+    fun createBalanceOkHttpClient(): OkHttpClient {
+        return OkHttpClient.Builder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(9, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    fun createService(client: OkHttpClient = createOkHttpClient()): OpenAiApiService {
 
         val retrofit = Retrofit.Builder()
             .baseUrl("https://api.openai.com/v1/") // 实际请求使用 @Url 动态覆盖
-            .client(okHttpClient)
+            .client(client)
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()
 

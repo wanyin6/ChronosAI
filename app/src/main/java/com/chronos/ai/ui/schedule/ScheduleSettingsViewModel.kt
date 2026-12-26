@@ -217,12 +217,15 @@ class ScheduleSettingsViewModel(
         viewModelScope.launch {
             isTestingFlow.value = true
             testResultFlow.value = "正在测试连通性..."
-            val result = aiOrchestrator.testConnection(baseUrl, apiKey, modelName)
-            testResultFlow.value = result.fold(
-                onSuccess = { reply -> "连接成功：$reply" },
-                onFailure = { err -> "连接失败：${err.message}" }
-            )
-            isTestingFlow.value = false
+            try {
+                val result = aiOrchestrator.testConnection(baseUrl, apiKey, modelName)
+                testResultFlow.value = result.fold(
+                    onSuccess = { reply -> "连接成功：$reply" },
+                    onFailure = { err -> "连接失败：${err.message}" }
+                )
+            } finally {
+                isTestingFlow.value = false
+            }
         }
     }
 
@@ -271,12 +274,15 @@ class ScheduleSettingsViewModel(
         if (isSyncingCoursesFlow.value) return
         viewModelScope.launch {
             isSyncingCoursesFlow.value = true
-            val result = courseSyncEngine.syncCoursesNow(isAuto = false)
-            toastFlow.value = result.fold(
-                onSuccess = { it },
-                onFailure = { it.message ?: "同步失败" }
-            )
-            isSyncingCoursesFlow.value = false
+            try {
+                val result = courseSyncEngine.syncCoursesNow(isAuto = false)
+                toastFlow.value = result.fold(
+                    onSuccess = { it },
+                    onFailure = { it.message ?: "同步失败" }
+                )
+            } finally {
+                isSyncingCoursesFlow.value = false
+            }
         }
     }
 
@@ -285,18 +291,21 @@ class ScheduleSettingsViewModel(
         viewModelScope.launch {
             isSavingSchoolAccountFlow.value = true
             schoolAccountErrorFlow.value = null
-            val res = courseSyncEngine.verifySaveCredentialsAndSync(studentId, password)
-            res.fold(
-                onSuccess = { msg ->
-                    schoolCredentialStore.refreshMaskedStudentIdAsync(viewModelScope)
-                    toastFlow.value = msg
-                    onSuccess()
-                },
-                onFailure = { err ->
-                    schoolAccountErrorFlow.value = err.message ?: "验证失败，请检查学号密码"
-                }
-            )
-            isSavingSchoolAccountFlow.value = false
+            try {
+                val res = courseSyncEngine.verifySaveCredentialsAndSync(studentId, password)
+                res.fold(
+                    onSuccess = { msg ->
+                        schoolCredentialStore.refreshMaskedStudentIdAsync(viewModelScope)
+                        toastFlow.value = msg
+                        onSuccess()
+                    },
+                    onFailure = { err ->
+                        schoolAccountErrorFlow.value = err.message ?: "验证失败，请检查学号密码"
+                    }
+                )
+            } finally {
+                isSavingSchoolAccountFlow.value = false
+            }
         }
     }
 

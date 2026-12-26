@@ -82,6 +82,10 @@ class AppContainer(context: Context) {
         OpenAiClientFactory.createService()
     }
 
+    val balanceApiService: OpenAiApiService by lazy {
+        OpenAiClientFactory.createService(OpenAiClientFactory.createBalanceOkHttpClient())
+    }
+
     val alarmScheduler: AlarmScheduler by lazy {
         SystemAlarmScheduler(appContext, database.taskDao())
     }
@@ -143,7 +147,7 @@ class AppContainer(context: Context) {
     val cloudUsageTracker: CloudUsageTracker by lazy {
         CloudUsageTracker(
             context = appContext,
-            apiService = openAiApiService,
+            apiService = balanceApiService,
             appPreferences = appPreferences
         )
     }

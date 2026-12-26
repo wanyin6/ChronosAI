@@ -366,21 +366,11 @@ fun ChatScreen(
 
                     if (uiState.isSending && uiState.streamingText.isNotBlank()) {
                         item(key = "streaming_bubble") {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.Start
-                            ) {
+                            Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
                                 Box(
                                     modifier = Modifier
                                         .widthIn(max = 310.dp)
-                                        .clip(
-                                            RoundedCornerShape(
-                                                topStart = 16.dp,
-                                                topEnd = 16.dp,
-                                                bottomStart = 4.dp,
-                                                bottomEnd = 16.dp
-                                            )
-                                        )
+                                        .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 4.dp, bottomEnd = 16.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant)
                                         .padding(horizontal = 14.dp, vertical = 10.dp)
                                 ) {
@@ -390,28 +380,11 @@ fun ChatScreen(
                                         style = MaterialTheme.typography.bodyMedium
                                     )
                                 }
+                                if (!uiState.local) CloudStreamingBar { viewModel.cancelCurrentGeneration() }
                             }
                         }
-                    }
-
-                    if (uiState.isSending && !uiState.local) {
-                        item(key = "loading_indicator") {
-                            Row(
-                                modifier = Modifier.padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = uiState.statusHint ?: "AI 正在思考并操作本地数据库...",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+                    } else if (uiState.isSending && !uiState.local) {
+                        item(key = "loading_indicator") { CloudStreamingBar { viewModel.cancelCurrentGeneration() } }
                     }
                 }
             }
@@ -1323,7 +1296,7 @@ private fun resolveAttachment(context: Context, uri: Uri, forceImage: Boolean): 
 }
 
 @Composable
-private fun LocalWaitBar(stage: String?, stop: () -> Unit) {
+private fun StreamingWaitBar(stage: String?, stop: () -> Unit, cloud: Boolean = false) {
     var elapsed by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) {
         val start = android.os.SystemClock.elapsedRealtime()
@@ -1338,10 +1311,16 @@ private fun LocalWaitBar(stage: String?, stop: () -> Unit) {
             CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text((stage ?: "准备中") + " · " + elapsed + " 秒",style=MaterialTheme.typography.labelLarge)
+                Text((stage ?: if (cloud) "正在连接云端模型" else "准备中") + " · " + elapsed + " 秒",style=MaterialTheme.typography.labelLarge)
                 if (elapsed >= 12L) Text("可随时停止，无需重新打开应用。",style=MaterialTheme.typography.bodySmall)
             }
-            TextButton(onClick=stop) { Text("停止等待") }
+            TextButton(onClick=stop) { Text("停止生成") }
         }
     }
 }
+
+@Composable
+private fun CloudStreamingBar(stop: () -> Unit) = StreamingWaitBar(null, stop, cloud = true)
+
+@Composable
+private fun LocalWaitBar(stage: String?, stop: () -> Unit) = StreamingWaitBar(stage, stop)

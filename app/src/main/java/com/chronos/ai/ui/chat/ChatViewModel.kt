@@ -298,6 +298,7 @@ class ChatViewModel(
         localOutput.value = ""
         isSendingFlow.value = false
         statusHintFlow.value = null
+        aiOrchestrator.cancelStreaming()
     }
 
     fun retryLastMessage(

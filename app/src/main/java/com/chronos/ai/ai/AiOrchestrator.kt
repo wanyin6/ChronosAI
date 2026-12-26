@@ -39,6 +39,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.coroutines.delay
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.time.LocalDate
@@ -62,6 +63,27 @@ data class ContextUsageInfo(
 /**
  * AI 对话与多轮 Tool Calling 编排引擎 (Agent Loop)
  */
+internal fun isRetryableCloudFailure(error: Throwable): Boolean {
+    val text = (error.message ?: "").lowercase()
+    return text.contains("http 429") || text.contains("http 500") || text.contains("http 502") ||
+        text.contains("http 503") || text.contains("http 504") || text.contains("timeout") ||
+        text.contains("超时") || text.contains("connect") || text.contains("连接失败") ||
+        text.contains("网络")
+}
+
+internal fun cloudErrorText(code: Int, body: String): String {
+    val clean = body.replace(Regex("\\s+"), " ").trim().take(180)
+    val hint = when (code) {
+        400 -> "请求参数不被模型接受，请检查模型是否支持图片或工具调用 (HTTP 400)"
+        401, 403 -> "API Key 无效、已过期或没有该模型权限 (HTTP $code)"
+        404 -> "接口地址或模型名不存在，请检查 Base URL 与 Model Name (HTTP 404)"
+        429 -> "请求过于频繁或额度不足，请稍后重试 (HTTP 429)"
+        500, 502, 503, 504 -> "服务商暂时不可用，请稍后重试 (HTTP $code)"
+        else -> "服务商返回错误 HTTP $code"
+    }
+    return if (clean.isBlank()) hint else "$hint · $clean"
+}
+
 class AiOrchestrator(
     private val apiService: OpenAiApiService,
     private val appPreferences: AppPreferences,
@@ -85,6 +107,8 @@ class AiOrchestrator(
 
     companion object {
         private const val MAX_TOOL_ROUNDS = 5
+        private const val MAX_CLOUD_ATTEMPTS = 3
+        private const val INITIAL_BACKOFF_MS = 800L
         private const val CONTEXT_HISTORY_LIMIT = 40
         const val CONTEXT_BUDGET_CHARS = 36_000
         const val AUTO_HANDOFF_THRESHOLD_PERCENT = 75
@@ -247,6 +271,11 @@ class AiOrchestrator(
     /**
      * 发送用户消息（支持图片与文件附件），自动路由到云端或本地引擎
      */
+    /** Immediately clears partial output when the user stops generation. */
+    fun cancelStreaming() {
+        _streamingContent.value = ""
+    }
+
     suspend fun sendUserMessage(
         userText: String,
         attachments: List<ChatAttachment> = emptyList(),
@@ -321,6 +350,19 @@ class AiOrchestrator(
             enableWebSearch = config.webSearchEnabled,
             readOnly = isActivityCheck
         )
+        val systemPrompt = when (mode) {
+            ChatMode.SCHEDULE -> PromptTemplates.buildMainSystemPrompt(
+                today = LocalDate.now(),
+                nowTime = LocalTime.now(),
+                teachingWeek = scheduleRepository.calculateTeachingWeek(LocalDate.now(), config.semesterStartDate),
+                customPersona = config.customSystemPrompt
+            )
+            ChatMode.ACTIVITY_CHECK -> PromptTemplates.buildActivityCheckSystemPrompt(
+                today = LocalDate.now(),
+                nowTime = LocalTime.now(),
+                teachingWeek = scheduleRepository.calculateTeachingWeek(LocalDate.now(), config.semesterStartDate)
+            )
+        }
         val readOnlyAllowedTools = setOf(
             ToolRegistry.TOOL_GET_SCHEDULE_AND_TASKS,
             ToolRegistry.TOOL_WEB_SEARCH
@@ -335,7 +377,7 @@ class AiOrchestrator(
             var visionFallbackToTextOnly = false
             for (round in 1..MAX_TOOL_ROUNDS) {
                 _streamingContent.value = ""
-                val requestMessages = buildConversationContext(config, mode).toMutableList()
+                val requestMessages = buildConversationContext(config, mode, systemPrompt).toMutableList()
                 // 每轮保留文件索引和图片识别信息
                 if (processed.isNotEmpty()) {
                     val lastIdx = requestMessages.indexOfLast { it.role == "user" }
@@ -349,7 +391,7 @@ class AiOrchestrator(
                 }
                 val allowTools = round < MAX_TOOL_ROUNDS
 
-                var responseResult = callLlmStreaming(
+                var responseResult = callCloudWithRetry(
                     config = config,
                     messages = requestMessages,
                     useTools = allowTools,
@@ -362,7 +404,7 @@ class AiOrchestrator(
                     val lastIdx = requestMessages.indexOfLast { it.role == "user" }
                     if (lastIdx >= 0) {
                         requestMessages[lastIdx] = OpenAiMessage.text("user", textWithExtractedDocs)
-                        responseResult = callLlmStreaming(
+                        responseResult = callCloudWithRetry(
                             config = config,
                             messages = requestMessages,
                             useTools = allowTools,
@@ -386,7 +428,7 @@ class AiOrchestrator(
                             if (sysMsg != null) add(sysMsg)
                             add(OpenAiMessage.text("user", compactUserText))
                         }
-                        responseResult = callLlmStreaming(
+                        responseResult = callCloudWithRetry(
                             config = config,
                             messages = compactMessages,
                             useTools = allowTools,
@@ -540,9 +582,16 @@ class AiOrchestrator(
         val probeMessages = listOf(
             OpenAiMessage.text(role = "user", content = "请回复：连接成功")
         )
-        return callLlm(tempConfig, probeMessages, useTools = false, tools = null)
-            .map { outcome -> outcome.message.textContent?.trim()?.take(60) ?: "连接成功" }
+        val startedAt = System.currentTimeMillis()
+        return callCloudWithRetry(tempConfig, probeMessages, useTools = false, tools = null)
+            .map { outcome ->
+                val elapsed = System.currentTimeMillis() - startedAt
+                val reply = outcome.message.textContent?.trim()?.take(60) ?: "连接成功"
+                "$reply（${elapsed} ms）"
+            }
     }
+
+    private fun cloudErrorMessage(code: Int, body: String): String = cloudErrorText(code, body)
 
     /**
      * 从 OpenAI 兼容 API 自动拉取可用模型列表 (GET /v1/models)
@@ -648,11 +697,12 @@ class AiOrchestrator(
 
     private suspend fun buildConversationContext(
         config: AppConfig,
-        mode: ChatMode = ChatMode.SCHEDULE
+        mode: ChatMode = ChatMode.SCHEDULE,
+        systemPromptOverride: String? = null
     ): List<OpenAiMessage> {
         val today = LocalDate.now()
         val week = scheduleRepository.calculateTeachingWeek(today, config.semesterStartDate)
-        val systemPrompt = when (mode) {
+        val systemPrompt = systemPromptOverride ?: when (mode) {
             ChatMode.SCHEDULE -> PromptTemplates.buildMainSystemPrompt(
                 today = today,
                 nowTime = LocalTime.now(),
@@ -795,11 +845,13 @@ class AiOrchestrator(
                 call.cancel()
             }
         }
+        var failure: Throwable? = null
         val sseResult = try {
             runCatching {
                 call.execute().use { resp ->
                     if (!resp.isSuccessful) {
-                        return@runCatching null
+                        val errBody = resp.body?.string().orEmpty()
+                        throw IOException(cloudErrorMessage(resp.code, errBody))
                     }
                     val contentType = resp.header("Content-Type").orEmpty()
                     val body = resp.body ?: return@runCatching null
@@ -875,7 +927,7 @@ class AiOrchestrator(
 
                     val finalText = textBuilder.toString().takeIf { it.isNotBlank() }
                     if (finalText == null && toolCalls == null) {
-                        null
+                        throw IOException("云端模型未返回可用内容，请重试或更换模型")
                     } else {
                         LlmCallOutcome(
                             message = OpenAiMessage.text(
@@ -891,6 +943,7 @@ class AiOrchestrator(
                 if (err is CancellationException || !isActive) {
                     throw CancellationException("User cancelled generation", err)
                 }
+                failure = err
             }.getOrNull()
         } finally {
             cancelHandle.dispose()
@@ -901,9 +954,37 @@ class AiOrchestrator(
         if (sseResult != null) {
             Result.success(sseResult)
         } else {
-            _streamingContent.value = ""
-            callLlm(config, messages, useTools, tools)
+            val err = failure
+            if (err is IOException) {
+                _streamingContent.value = ""
+                Result.failure(err)
+            } else {
+                _streamingContent.value = ""
+                callLlm(config, messages, useTools, tools)
+            }
         }
+    }
+
+    /** Retries are only for transport errors, rate limits and server-side failures. */
+    private fun isRetryableCloudError(error: Throwable): Boolean = isRetryableCloudFailure(error)
+
+    private suspend fun callCloudWithRetry(
+        config: AppConfig,
+        messages: List<OpenAiMessage>,
+        useTools: Boolean,
+        tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?
+    ): Result<LlmCallOutcome> {
+        var last: Throwable? = null
+        var attempt = 1
+        while (attempt <= MAX_CLOUD_ATTEMPTS) {
+            val result = callLlmStreaming(config, messages, useTools, tools)
+            if (result.isSuccess) return result
+            last = result.exceptionOrNull()
+            if (attempt == MAX_CLOUD_ATTEMPTS || last == null || !isRetryableCloudError(last)) break
+            delay(INITIAL_BACKOFF_MS * (1L shl (attempt - 1)))
+            attempt++
+        }
+        return Result.failure(last ?: IOException("云端请求失败"))
     }
 
     private suspend fun callLlm(
@@ -928,13 +1009,7 @@ class AiOrchestrator(
             )
             if (!response.isSuccessful) {
                 val errBody = response.errorBody()?.string()?.take(300).orEmpty()
-                val hint = when (response.code()) {
-                    401 -> "API Key 无效或已过期 (HTTP 401)"
-                    404 -> "接口地址或模型名不存在，请检查 Base URL 与 Model Name (HTTP 404)"
-                    429 -> "请求过于频繁或额度不足 (HTTP 429)"
-                    else -> "服务商返回错误 HTTP ${response.code()}"
-                }
-                return Result.failure(IOException("$hint\n$errBody".trim()))
+                return Result.failure(IOException(cloudErrorMessage(response.code(), errBody)))
             }
 
             val body = response.body()

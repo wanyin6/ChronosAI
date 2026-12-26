@@ -30,9 +30,6 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import okhttp3.MediaType.Companion.toMediaType
@@ -415,11 +412,8 @@ class AiOrchestrator(
 
                 // 三层防爆盾兜底：若仍因上下文/Token 超限失败，精简为仅 system + 最新 user（截断至 12,000 字）无感重试一次
                 if (responseResult.isFailure) {
-                    val errMsg = responseResult.exceptionOrNull()?.message.orEmpty().lowercase()
-                    val isContextOverflow = errMsg.contains("context") ||
-                        errMsg.contains("token") ||
-                        errMsg.contains("too long") ||
-                        errMsg.contains("maximum")
+                    val failureCause = responseResult.exceptionOrNull()
+                    val isContextOverflow = failureCause?.let { isContextOverflowError(it) } == true
                     if (isContextOverflow) {
                         _streamingContent.value = ""
                         val sysMsg = requestMessages.firstOrNull { it.role == "system" }
@@ -820,12 +814,13 @@ class AiOrchestrator(
         useTools: Boolean,
         tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?
     ): Result<LlmCallOutcome> = withContext(Dispatchers.IO) {
-        val url = OpenAiClientFactory.resolveChatCompletionsUrl(config.apiBaseUrl)
+        val url = OpenAiClientFactory.resolveChatCompletionsUrl(requireSecureCloudUrl(config.apiBaseUrl))
         val reqObj = ChatCompletionRequest(
             model = config.modelName,
             messages = messages,
             tools = if (useTools) tools else null,
             toolChoice = if (useTools) "auto" else null,
+            temperature = cloudTemperature(config.modelName),
             stream = true,
             streamOptions = StreamOptionsDto(includeUsage = true)
         )
@@ -851,7 +846,11 @@ class AiOrchestrator(
                 call.execute().use { resp ->
                     if (!resp.isSuccessful) {
                         val errBody = resp.body?.string().orEmpty()
-                        throw IOException(cloudErrorMessage(resp.code, errBody))
+                        throw CloudHttpException(
+                            statusCode = resp.code,
+                            retryAfterMs = parseRetryAfterMillis(resp.header("Retry-After")),
+                            message = cloudErrorMessage(resp.code, errBody)
+                        )
                     }
                     val contentType = resp.header("Content-Type").orEmpty()
                     val body = resp.body ?: return@runCatching null
@@ -861,81 +860,54 @@ class AiOrchestrator(
                         return@runCatching null
                     }
 
-                    val textBuilder = StringBuilder()
-                    val toolBuilders = sortedMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>()
-                    var finalUsage: TokenUsageDto? = null
+                    val accumulator = CloudReplyAccumulator()
+                    val dataLines = mutableListOf<String>()
+                    fun flushEvent() {
+                        if (dataLines.isEmpty()) return
+                        val payload = dataLines.joinToString("\n").trim()
+                        dataLines.clear()
+                        if (payload.isBlank() || payload == "[DONE]") return
+                        try {
+                            val visibleChanged = accumulator.accept(payload)
+                            if (visibleChanged) _streamingContent.value = accumulator.textSnapshot()
+                            if (accumulator.reasoningLength() > 0 && accumulator.textSnapshot().isBlank()) {
+                                _streamingContent.value = "正在思考推理过程…"
+                            }
+                        } catch (parseError: IOException) {
+                            throw parseError
+                        } catch (_: Exception) {
+                            // Ignore malformed non-critical SSE frames from incompatible providers.
+                        }
+                    }
 
                     body.source().let { source ->
                         val reader = source.inputStream().bufferedReader(Charsets.UTF_8)
                         while (isActive) {
                             val line = reader.readLine() ?: break
                             val trimmed = line.trim()
-                            if (!trimmed.startsWith("data:")) continue
-                            val dataPayload = trimmed.removePrefix("data:").trim()
-                            if (dataPayload == "[DONE]" || dataPayload.isBlank()) continue
-
-                            runCatching {
-                                val chunk = json.parseToJsonElement(dataPayload).jsonObject
-                                chunk["usage"]?.let { usageElem ->
-                                    runCatching {
-                                        json.decodeFromJsonElement(TokenUsageDto.serializer(), usageElem)
-                                    }.getOrNull()?.let { finalUsage = it }
-                                }
-                                val choices = chunk["choices"]?.jsonArray ?: return@runCatching
-                                val firstChoice = choices.firstOrNull()?.jsonObject ?: return@runCatching
-                                val delta = firstChoice["delta"]?.jsonObject ?: return@runCatching
-
-                                val contentPart = (delta["content"] as? JsonPrimitive)?.contentOrNull
-                                if (!contentPart.isNullOrEmpty()) {
-                                    textBuilder.append(contentPart)
-                                    _streamingContent.value = textBuilder.toString()
-                                }
-
-                                val toolCallDeltas = delta["tool_calls"]?.let {
-                                    runCatching { it.jsonArray }.getOrNull()
-                                }
-                                toolCallDeltas?.forEach { tcElem ->
-                                    val tcObj = tcElem.jsonObject
-                                    val idx = (tcObj["index"] as? JsonPrimitive)?.intOrNull ?: 0
-                                    val triple = toolBuilders.getOrPut(idx) {
-                                        Triple(StringBuilder(), StringBuilder(), StringBuilder())
-                                    }
-                                    (tcObj["id"] as? JsonPrimitive)?.contentOrNull?.let { triple.first.append(it) }
-                                    val fnObj = tcObj["function"]?.let { runCatching { it.jsonObject }.getOrNull() }
-                                    (fnObj?.get("name") as? JsonPrimitive)?.contentOrNull?.let { triple.second.append(it) }
-                                    (fnObj?.get("arguments") as? JsonPrimitive)?.contentOrNull?.let { triple.third.append(it) }
-                                }
+                            if (trimmed.startsWith("data:")) {
+                                dataLines.add(trimmed.removePrefix("data:").trim())
+                            } else if (trimmed.isEmpty() && dataLines.isNotEmpty()) {
+                                flushEvent()
                             }
                         }
+                        flushEvent()
                     }
 
                     if (!isActive) throw CancellationException("User cancelled generation")
 
-                    val toolCalls = toolBuilders.entries.mapNotNull { (idx, triple) ->
-                        val fnName = triple.second.toString()
-                        if (fnName.isBlank()) return@mapNotNull null
-                        val callId = triple.first.toString().ifBlank { "call_stream_$idx" }
-                        ToolCallDto(
-                            id = callId,
-                            type = "function",
-                            function = FunctionCallDto(
-                                name = fnName,
-                                arguments = triple.third.toString().ifBlank { "{}" }
-                            )
-                        )
-                    }.takeIf { it.isNotEmpty() }
-
-                    val finalText = textBuilder.toString().takeIf { it.isNotBlank() }
-                    if (finalText == null && toolCalls == null) {
-                        throw IOException("云端模型未返回可用内容，请重试或更换模型")
+                    val decoded = accumulator.decode()
+                    if (decoded.text == null && decoded.toolCalls == null) {
+                        val reasoningHint = if (decoded.reasoningLength > 0) "模型只输出了推理过程，请重试或关闭深度思考模式。" else "云端模型未返回可用内容，请重试或更换模型"
+                        throw IOException(reasoningHint)
                     } else {
                         LlmCallOutcome(
                             message = OpenAiMessage.text(
                                 role = "assistant",
-                                content = finalText,
-                                toolCalls = toolCalls
+                                content = decoded.text,
+                                toolCalls = decoded.toolCalls
                             ),
-                            usage = finalUsage
+                            usage = decoded.usage
                         )
                     }
                 }
@@ -956,8 +928,13 @@ class AiOrchestrator(
         } else {
             val err = failure
             if (err is IOException) {
-                _streamingContent.value = ""
-                Result.failure(err)
+                if (shouldFallbackToNonStream(err)) {
+                    _streamingContent.value = ""
+                    callLlm(config, messages, useTools, tools)
+                } else {
+                    _streamingContent.value = ""
+                    Result.failure(err)
+                }
             } else {
                 _streamingContent.value = ""
                 callLlm(config, messages, useTools, tools)
@@ -981,7 +958,9 @@ class AiOrchestrator(
             if (result.isSuccess) return result
             last = result.exceptionOrNull()
             if (attempt == MAX_CLOUD_ATTEMPTS || last == null || !isRetryableCloudError(last)) break
-            delay(INITIAL_BACKOFF_MS * (1L shl (attempt - 1)))
+            val backoff = INITIAL_BACKOFF_MS * (1L shl (attempt - 1))
+            val retryAfter = (last as? CloudHttpException)?.retryAfterMs
+            delay(retryAfter?.coerceAtMost(10_000L) ?: backoff)
             attempt++
         }
         return Result.failure(last ?: IOException("云端请求失败"))
@@ -993,12 +972,13 @@ class AiOrchestrator(
         useTools: Boolean,
         tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?
     ): Result<LlmCallOutcome> {
-        val url = OpenAiClientFactory.resolveChatCompletionsUrl(config.apiBaseUrl)
+        val url = OpenAiClientFactory.resolveChatCompletionsUrl(requireSecureCloudUrl(config.apiBaseUrl))
         val request = ChatCompletionRequest(
             model = config.modelName,
             messages = messages,
             tools = if (useTools) tools else null,
-            toolChoice = if (useTools) "auto" else null
+            toolChoice = if (useTools) "auto" else null,
+            temperature = cloudTemperature(config.modelName)
         )
 
         return try {

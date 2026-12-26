@@ -577,7 +577,7 @@ fun CourseImportScreen(
                                 if (url != null && sameHttpsOrigin(url, allowedSchoolUrl)) {
                                     appPreferences.saveSchoolSession(
                                         cookie = CookieManager.getInstance().getCookie(url).orEmpty(),
-                                        scheduleUrl = url.takeIf { it.contains("xskbcx", true) } ?: AppConfig.DEFAULT_COURSE_SCHEDULE_URL
+                                        scheduleUrl = url
                                     )
                                 }
                             }

@@ -232,7 +232,9 @@ class CourseSyncEngine(
             ?: return@withContext Result.failure(IllegalArgumentException("教务网址必须使用 HTTPS，请重新填写学校入口"))
 
         var latestCookie = config.schoolCookie
-        val savedCreds = schoolCredentialStore?.loadCredentials()
+        val savedCreds = withContext(Dispatchers.IO) {
+            schoolCredentialStore?.loadCredentials()
+        }
 
         if (latestCookie.isBlank()) {
             if (savedCreds != null) {

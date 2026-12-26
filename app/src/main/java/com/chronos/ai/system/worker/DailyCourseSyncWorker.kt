@@ -32,8 +32,17 @@ class DailyCourseSyncWorker(
             return if (runAttemptCount < 2) Result.retry() else Result.failure()
         }
         if (!config.autoSyncCoursesEnabled) return Result.success()
-        if (config.schoolCookie.isBlank() && !app.container.schoolCredentialStore.hasSavedCredentials()) {
-            return Result.success()
+        if (config.schoolCookie.isBlank()) {
+            val hasSaved = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.container.schoolCredentialStore.hasSavedCredentials()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return Result.success()
+            }
+            if (!hasSaved) return Result.success()
         }
         val sync = try {
             app.container.courseSyncEngine.syncCoursesNow(isAuto = true)

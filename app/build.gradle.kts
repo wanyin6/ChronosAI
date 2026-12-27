@@ -21,8 +21,8 @@ android {
         minSdk = 26
         externalNativeBuild.cmake { targets += "chronos" }
         targetSdk = 35
-        versionCode = 19
-        versionName = "1.4"
+        versionCode = 20
+        versionName = "1.4.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         providers.gradleProperty("chronosAbi").orNull?.let { abi ->

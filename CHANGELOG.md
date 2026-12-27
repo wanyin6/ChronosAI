@@ -1,5 +1,15 @@
 # 版本记录
 
+## [v1.4.1](https://github.com/wanyin6/ChronosAI/releases/tag/v1.4.1) · 可靠性优化
+
+正式版 · versionCode 20 · [比较 v1.4 与 v1.4.1](https://github.com/wanyin6/ChronosAI/compare/v1.4...v1.4.1)
+
+- 云端对话完善流式首字提示、停止生成、有限重试、上下文超限压缩和余额查询超时处理，错误信息会隐藏服务端回显的 API Key。
+- API Key 与教务 Cookie 改用 Android Keystore 加密存储；云端地址强制 HTTPS，密钥迁移与后台网络任务移出主线程并正确传播取消。
+- 任务创建、修改、自动流转、撤销和备份导入增加日期、时间、数量、占用及快照校验，避免重复写入和静默覆盖。
+- 多校网页导入和自动同步按当前高校的 HTTPS 同源放行，阻止跨主机跳转，导入 Cookie 不再回落到默认学校。
+- 启用正式版 R8 代码压缩与资源收缩；发布通用四 ABI 包和更小的 `arm64-v8a` 包，均使用与 v1.1 至 v1.4 相同的发布证书。
+
 ## [v1.4](https://github.com/wanyin6/ChronosAI/releases/tag/v1.4) · 本地助手提速
 
 正式版 · versionCode 19 · [比较 v1.3 与 v1.4](https://github.com/wanyin6/ChronosAI/compare/v1.3...v1.4)

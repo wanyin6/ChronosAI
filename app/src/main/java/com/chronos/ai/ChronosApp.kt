@@ -37,10 +37,8 @@ class ChronosApp : Application() {
         container = AppContainer(this)
         maintenanceScope.launch {
             runCatching { container.appPreferences.migrateLegacySecrets() }
+            runCatching { container.localSecretStore.purgeLegacyAccountCredentials() }
         }
-        // Warm the masked account label off the main thread. The credentials
-        // themselves remain in Keystore-backed storage and are never exposed.
-        container.schoolCredentialStore.refreshMaskedStudentIdAsync(maintenanceScope)
         DailyRolloverWorker.scheduleDailyWork(this)
         DailyCourseSyncWorker.scheduleDailySync(this)
         DailyBriefingWorker.scheduleNextBriefing(this)

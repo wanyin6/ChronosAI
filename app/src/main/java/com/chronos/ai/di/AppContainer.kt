@@ -6,6 +6,7 @@ import com.chronos.ai.ai.AttachmentProcessor
 import com.chronos.ai.ai.ChatAttachment
 import com.chronos.ai.ai.CloudUsageTracker
 import com.chronos.ai.ai.CourseImportParser
+import com.chronos.ai.ai.PrivacyRedactor
 import com.chronos.ai.ai.ToolExecutor
 import com.chronos.ai.ai.WebSearchClient
 import com.chronos.ai.ai.local.LocalLlmEngine
@@ -14,7 +15,7 @@ import com.chronos.ai.ai.local.LocalScheduleAgent
 import com.chronos.ai.data.local.ChronosDatabase
 import com.chronos.ai.data.local.backup.LocalBackupManager
 import com.chronos.ai.data.local.datastore.AppPreferences
-import com.chronos.ai.data.local.security.SchoolCredentialStore
+import com.chronos.ai.data.local.security.LocalSecretStore
 import com.chronos.ai.data.remote.OpenAiApiService
 import com.chronos.ai.data.remote.OpenAiClientFactory
 import com.chronos.ai.data.repository.ScheduleRepository
@@ -63,8 +64,8 @@ class AppContainer(context: Context) {
         AppPreferences(appContext)
     }
 
-    val schoolCredentialStore: SchoolCredentialStore by lazy {
-        SchoolCredentialStore(appContext)
+    val localSecretStore: LocalSecretStore by lazy {
+        LocalSecretStore(appContext)
     }
 
     val localBackupManager: LocalBackupManager by lazy {
@@ -109,7 +110,16 @@ class AppContainer(context: Context) {
     }
 
     val webSearchClient: WebSearchClient by lazy {
-        WebSearchClient()
+        WebSearchClient(privacyForSearch = {
+            // Personal searches are blocked locally while masking is on. Public queries such as exam dates
+            // still work; the callback only tells WebSearchClient whether protection is enabled.
+            appPreferences.getConfig().takeIf { it.redactCloudPersonalData }?.let { config ->
+                PrivacyRedactor(
+                    customTerms = PrivacyRedactor.normalizeTermsText(config.cloudPrivacyCustomTerms),
+                    enabled = true
+                )
+            }
+        })
     }
 
     val toolExecutor: ToolExecutor by lazy {
@@ -179,8 +189,7 @@ class AppContainer(context: Context) {
             appPreferences = appPreferences,
             scheduleRepository = scheduleRepository,
             aiOrchestrator = aiOrchestrator,
-            chatMessageDao = database.chatMessageDao(),
-            schoolCredentialStore = schoolCredentialStore
+            chatMessageDao = database.chatMessageDao()
         )
     }
 }

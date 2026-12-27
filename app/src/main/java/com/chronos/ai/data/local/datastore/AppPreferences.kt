@@ -8,7 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
-import com.chronos.ai.data.local.security.SchoolCredentialStore
+import com.chronos.ai.data.local.security.LocalSecretStore
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
@@ -38,6 +38,9 @@ data class AppConfig(
     val autoSyncCoursesEnabled: Boolean = true,
     val lastCourseSyncInfo: String = "",
     val useLocalModel: Boolean = true,
+    /** Mask personal data locally before any cloud/search request; defaults on even for upgraded installs. */
+    val redactCloudPersonalData: Boolean = true,
+    val cloudPrivacyCustomTerms: String = "",
     val selectedLocalModelId: String = com.chronos.ai.ai.local.FAST_MODEL,
     val webSearchEnabled: Boolean = false,
     val noAlarmBeforeFirstClassEnd: Boolean = true,
@@ -67,7 +70,7 @@ data class AppConfig(
  * 基于 Jetpack DataStore 的本地配置存储
  */
 class AppPreferences(private val context: Context) {
-    private val secretStore by lazy { SchoolCredentialStore(context) }
+    private val secretStore by lazy { LocalSecretStore(context) }
 
     private fun readSecret(
         prefs: Preferences,
@@ -127,6 +130,8 @@ class AppPreferences(private val context: Context) {
         val AUTO_SYNC_COURSES_ENABLED = booleanPreferencesKey("auto_sync_courses_enabled")
         val LAST_COURSE_SYNC_INFO = stringPreferencesKey("last_course_sync_info")
         val USE_LOCAL_MODEL = booleanPreferencesKey("use_local_model")
+        val REDACT_CLOUD_PERSONAL_DATA = booleanPreferencesKey("redact_cloud_personal_data")
+        val CLOUD_PRIVACY_CUSTOM_TERMS = stringPreferencesKey("cloud_privacy_custom_terms")
         val SELECTED_LOCAL_MODEL_ID = stringPreferencesKey("selected_local_model_id")
         val WEB_SEARCH_ENABLED = booleanPreferencesKey("web_search_enabled")
         val NO_ALARM_BEFORE_FIRST_CLASS_END = booleanPreferencesKey("no_alarm_before_first_class_end")
@@ -155,6 +160,8 @@ class AppPreferences(private val context: Context) {
             autoSyncCoursesEnabled = prefs[Keys.AUTO_SYNC_COURSES_ENABLED] ?: true,
             lastCourseSyncInfo = prefs[Keys.LAST_COURSE_SYNC_INFO] ?: "",
             useLocalModel = prefs[Keys.USE_LOCAL_MODEL] ?: apiKeyValue.isBlank(),
+            redactCloudPersonalData = prefs[Keys.REDACT_CLOUD_PERSONAL_DATA] ?: true,
+            cloudPrivacyCustomTerms = prefs[Keys.CLOUD_PRIVACY_CUSTOM_TERMS] ?: "",
             selectedLocalModelId = prefs[Keys.SELECTED_LOCAL_MODEL_ID]?.takeIf { it.isNotBlank() }
                 ?: com.chronos.ai.ai.local.FAST_MODEL,
             webSearchEnabled = prefs[Keys.WEB_SEARCH_ENABLED] ?: false,
@@ -252,6 +259,15 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.USE_LOCAL_MODEL] = enabled
         }
+    }
+
+    suspend fun setCloudRedactionEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.REDACT_CLOUD_PERSONAL_DATA] = enabled }
+    }
+
+    suspend fun setCloudPrivacyCustomTerms(terms: String) {
+        val clean = com.chronos.ai.ai.PrivacyRedactor.normalizeTermsText(terms).joinToString("\n")
+        context.dataStore.edit { prefs -> prefs[Keys.CLOUD_PRIVACY_CUSTOM_TERMS] = clean }
     }
 
     suspend fun setSelectedLocalModelId(modelId: String) {

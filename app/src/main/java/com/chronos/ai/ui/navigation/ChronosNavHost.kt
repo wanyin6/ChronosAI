@@ -174,7 +174,6 @@ fun ChronosMainScreen(container: AppContainer, requestNotifications: () -> Unit)
                             alarmScheduler = container.alarmScheduler,
                             rolloverEngine = container.rolloverEngine,
                             courseSyncEngine = container.courseSyncEngine,
-                            schoolCredentialStore = container.schoolCredentialStore,
                             localBackupManager = container.localBackupManager,
                             localModelManager = container.localModelManager,
                             localLlmEngine = container.localLlmEngine,
@@ -198,7 +197,6 @@ fun ChronosMainScreen(container: AppContainer, requestNotifications: () -> Unit)
                         courseSyncEngine = container.courseSyncEngine,
                         scheduleRepository = container.scheduleRepository,
                         appPreferences = container.appPreferences,
-                        schoolCredentialStore = container.schoolCredentialStore,
                         initialPortalUrl = config.schoolPortalUrl,
                         initialCookie = config.schoolCookie,
                         onBack = { navController.popBackStack() }

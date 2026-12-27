@@ -208,8 +208,8 @@ class ChatViewModel(
                             replyText.startsWith("尚未配置")
                         )
                     val isCourseSyncExpiredHint = msg.role == "assistant" && (
-                        replyText.contains("Cookie 已过期") ||
-                            replyText.contains("重新进入「教务导入」")
+                        replyText.contains("教务登录会话（Cookie）已过期") ||
+                            replyText.contains("登录状态已失效，请重新登录教务系统")
                         )
                     val safeToRetry = isErrorReply && !rawMsg.hasCommittedTurnWrites()
                     val canPromote = !isErrorReply &&

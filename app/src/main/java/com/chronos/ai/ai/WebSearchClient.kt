@@ -23,7 +23,9 @@ data class WebSearchItem(
  * 免 API Key、国内直连可用的联网搜索客户端（基于 cn.bing.com）
  */
 class WebSearchClient(
-    private val clientOverride: OkHttpClient? = null
+    private val clientOverride: OkHttpClient? = null,
+    /** Returns a fresh request-scoped redactor when privacy mode is on, or null when raw queries are allowed. */
+    private val privacyForSearch: (suspend (String) -> PrivacyRedactor?)? = null
 ) {
 
     private val client: OkHttpClient by lazy {
@@ -43,7 +45,24 @@ class WebSearchClient(
             return@withContext Result.failure(IllegalArgumentException("搜索关键词过长，请精简到 300 字以内"))
         }
 
-        val encoded = URLEncoder.encode(trimmed, "UTF-8")
+        val privacy = privacyForSearch?.invoke(trimmed)
+        // A query carrying personal data is never sent: an external search engine cannot match placeholders.
+        // This is deliberately fail-closed and happens before either Bing or Sogou sees the query.
+        val outboundQuery = if (privacy?.enabled == true) {
+            privacy.outboundSearchQuery(trimmed) ?: return@withContext Result.failure(
+                IllegalArgumentException("隐私脱敏已开启：该搜索词包含个人信息，未发送给外部搜索引擎。请改写为通用关键词，或在「设置 → 助手」关闭脱敏后再搜索。")
+            )
+        } else trimmed
+        val encoded = URLEncoder.encode(outboundQuery, "UTF-8")
+        val visibleItems: (List<WebSearchItem>) -> List<WebSearchItem> = { items ->
+            if (privacy?.enabled == true) items.map { item ->
+                item.copy(
+                    title = privacy.restore(item.title),
+                    url = privacy.restoreUrl(item.url),
+                    snippet = privacy.restore(item.snippet)
+                )
+            } else items
+        }
         val bingItems = try {
             parseBingHtml(
                 fetchHtml(
@@ -59,7 +78,7 @@ class WebSearchClient(
         }
 
         if (bingItems.isNotEmpty()) {
-            return@withContext Result.success(bingItems)
+            return@withContext Result.success(visibleItems(bingItems))
         }
 
         // Bing 无结果或失败时，降级尝试搜狗移动版
@@ -78,7 +97,7 @@ class WebSearchClient(
         }
 
         if (sogouItems.isNotEmpty()) {
-            Result.success(sogouItems)
+            Result.success(visibleItems(sogouItems))
         } else {
             Result.failure(IllegalStateException("未检索到有效网页结果，请换个关键词重试"))
         }

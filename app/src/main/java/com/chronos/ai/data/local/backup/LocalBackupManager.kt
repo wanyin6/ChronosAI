@@ -28,7 +28,7 @@ data class ChronosBackupPayload(
 )
 
 /**
- * 本地数据 JSON 一键备份与恢复管理器（严格排除 API Key、Cookie、教务账号密码等敏感凭据）
+ * 本地数据 JSON 一键备份与恢复管理器（严格排除 API Key、教务 Cookie 等敏感凭据）
  */
 object LocalBackupValidation {
     const val MAX_BACKUP_CHARS = 45_000_000

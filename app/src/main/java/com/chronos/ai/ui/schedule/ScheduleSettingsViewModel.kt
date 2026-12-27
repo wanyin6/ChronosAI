@@ -13,7 +13,6 @@ import com.chronos.ai.data.local.backup.LocalBackupManager
 import com.chronos.ai.data.local.datastore.AppConfig
 import com.chronos.ai.data.local.datastore.AppPreferences
 import com.chronos.ai.data.local.entity.CourseEntity
-import com.chronos.ai.data.local.security.SchoolCredentialStore
 import com.chronos.ai.data.repository.ScheduleRepository
 import com.chronos.ai.system.alarm.AlarmScheduler
 import com.chronos.ai.system.alarm.SystemAlarmScheduler
@@ -45,11 +44,7 @@ data class ScheduleSettingsUiState(
     val availableModels: List<String> = emptyList(),
     val isFetchingModels: Boolean = false,
     val downloadState: ModelDownloadState = ModelDownloadState(),
-    val downloadedModelIds: Set<String> = emptySet(),
-    val savedStudentId: String = "",
-    val savedStudentIdMasked: String? = null,
-    val isSavingSchoolAccount: Boolean = false,
-    val schoolAccountError: String? = null
+    val downloadedModelIds: Set<String> = emptySet()
 )
 
 class ScheduleSettingsViewModel(
@@ -60,7 +55,6 @@ class ScheduleSettingsViewModel(
     private val alarmScheduler: AlarmScheduler,
     private val rolloverEngine: RolloverEngine,
     private val courseSyncEngine: CourseSyncEngine,
-    private val schoolCredentialStore: SchoolCredentialStore,
     private val localBackupManager: LocalBackupManager,
     private val localModelManager: LocalModelManager,
     private val localLlmEngine: LocalLlmEngine,
@@ -74,14 +68,11 @@ class ScheduleSettingsViewModel(
     private val isSyncingCoursesFlow = MutableStateFlow(false)
     private val availableModelsFlow = MutableStateFlow<List<String>>(emptyList())
     private val isFetchingModelsFlow = MutableStateFlow(false)
-    private val isSavingSchoolAccountFlow = MutableStateFlow(false)
-    private val schoolAccountErrorFlow = MutableStateFlow<String?>(null)
 
     init {
         viewModelScope.launch {
             rootAccessFlow.value = rootManager.checkRootAccess()
         }
-        schoolCredentialStore.refreshMaskedStudentIdAsync(viewModelScope)
     }
 
     private val baseState = combine(
@@ -98,14 +89,6 @@ class ScheduleSettingsViewModel(
             isFetchingModels = fetching)
     }
 
-    private val account = schoolCredentialStore.maskedStudentIdFlow.map { masked ->
-        // The collector is already on IO, so pre-filling the student id for
-        // editing never touches Keystore from a Compose frame.
-        masked to withContext(Dispatchers.IO) {
-            schoolCredentialStore.getSavedStudentId().orEmpty()
-        }
-    }.flowOn(kotlinx.coroutines.Dispatchers.IO)
-
     private val modelRevision = MutableStateFlow(0)
     private val downloaded = combine(
         localModelManager.downloadState.map { it.downloadingModelId }.distinctUntilChanged(), modelRevision
@@ -118,12 +101,7 @@ class ScheduleSettingsViewModel(
         state.copy(downloadState = dl, downloadedModelIds = ids)
     }
 
-    val uiState: StateFlow<ScheduleSettingsUiState> = combine(
-        modelState, account, isSavingSchoolAccountFlow, schoolAccountErrorFlow
-    ) { state, user, saving, error ->
-        state.copy(savedStudentId = user.second, savedStudentIdMasked = user.first,
-            isSavingSchoolAccount = saving, schoolAccountError = error)
-    }.stateIn(
+    val uiState: StateFlow<ScheduleSettingsUiState> = modelState.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = ScheduleSettingsUiState()
@@ -286,41 +264,6 @@ class ScheduleSettingsViewModel(
         }
     }
 
-    fun saveSchoolAccountAndSync(studentId: String, password: String, onSuccess: () -> Unit) {
-        if (isSavingSchoolAccountFlow.value) return
-        viewModelScope.launch {
-            isSavingSchoolAccountFlow.value = true
-            schoolAccountErrorFlow.value = null
-            try {
-                val res = courseSyncEngine.verifySaveCredentialsAndSync(studentId, password)
-                res.fold(
-                    onSuccess = { msg ->
-                        schoolCredentialStore.refreshMaskedStudentIdAsync(viewModelScope)
-                        toastFlow.value = msg
-                        onSuccess()
-                    },
-                    onFailure = { err ->
-                        schoolAccountErrorFlow.value = err.message ?: "验证失败，请检查学号密码"
-                    }
-                )
-            } finally {
-                isSavingSchoolAccountFlow.value = false
-            }
-        }
-    }
-
-    fun clearSchoolAccount() {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            schoolCredentialStore.clearCredentials()
-        }
-        schoolAccountErrorFlow.value = null
-        toastFlow.value = "已彻底清除本机加密保存的教务账号与密码"
-    }
-
-    fun clearSchoolAccountError() {
-        schoolAccountErrorFlow.value = null
-    }
-
     fun exportBackupToUri(uri: Uri) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
@@ -392,6 +335,21 @@ class ScheduleSettingsViewModel(
         }
     }
 
+    fun setCloudRedactionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            appPreferences.setCloudRedactionEnabled(enabled)
+            toastFlow.value = if (enabled) "已开启云端发送前脱敏" else "已关闭云端发送前脱敏，请求将原样发送"
+        }
+    }
+
+    fun saveCloudPrivacyCustomTerms(terms: String) {
+        viewModelScope.launch {
+            appPreferences.setCloudPrivacyCustomTerms(terms)
+            val count = com.chronos.ai.ai.PrivacyRedactor.normalizeTermsText(terms).size
+            toastFlow.value = if (count == 0) "自定义隐私词条已清空" else "已保存 $count 个自定义隐私词条"
+        }
+    }
+
     fun setWhaleWidgetEnabled(enabled: Boolean) {
         viewModelScope.launch {
             appPreferences.setWhaleWidgetEnabled(enabled)
@@ -439,7 +397,6 @@ class ScheduleSettingsViewModel(
         private val alarmScheduler: AlarmScheduler,
         private val rolloverEngine: RolloverEngine,
         private val courseSyncEngine: CourseSyncEngine,
-        private val schoolCredentialStore: SchoolCredentialStore,
         private val localBackupManager: LocalBackupManager,
         private val localModelManager: LocalModelManager,
         private val localLlmEngine: LocalLlmEngine,
@@ -455,7 +412,6 @@ class ScheduleSettingsViewModel(
                 alarmScheduler,
                 rolloverEngine,
                 courseSyncEngine,
-                schoolCredentialStore,
                 localBackupManager,
                 localModelManager,
                 localLlmEngine,

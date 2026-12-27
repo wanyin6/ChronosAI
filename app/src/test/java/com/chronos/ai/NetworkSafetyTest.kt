@@ -69,12 +69,43 @@ class NetworkSafetyTest {
         assertTrue(job.isCancelled)
     }
 
-    @Test fun schoolLoginSourceKeepsSinglePasswordAndCancellationPropagation() {
-        val source = source("system/worker/CourseSyncEngine.kt")
-        assertEquals(1, Regex("""\.add\("mm",\s*encryptedPwd\)""").findAll(source).count())
-        assertTrue(source.contains("catch (e: CancellationException)"))
-        assertTrue(source.contains("readTextWithSizeLimit"))
-        assertTrue(source.contains("MAX_RESPONSE_BYTES"))
+    @Test fun schoolAccountAutoRenewalIsRemovedWhileCookieSyncRemains() {
+        val engine = source("system/worker/CourseSyncEngine.kt")
+        for (removed in listOf(
+            "verifySaveCredentialsAndSync",
+            "loginWithCredentials",
+            "encryptZfPassword",
+            ".add(\"mm\",",
+            "自动续期"
+        )) {
+            assertFalse("CourseSyncEngine still contains $removed", engine.contains(removed))
+        }
+        assertTrue(engine.contains("syncCoursesNow"))
+        assertTrue(engine.contains("fetchZfSoftCoursesDirectly"))
+        assertTrue(engine.contains("readTextWithSizeLimit"))
+        assertTrue(engine.contains("MAX_RESPONSE_BYTES"))
+
+        val importUi = source("ui/schedule/CourseImportScreen.kt")
+        for (removed in listOf("loadCredentials", "credScript", "账号密码", "自动续期")) {
+            assertFalse("CourseImportScreen still contains $removed", importUi.contains(removed))
+        }
+        assertTrue(importUi.contains("多校通用"))
+
+        val settings = source("ui/schedule/ScheduleSettingsScreen.kt")
+        for (removed in listOf("SchoolAccountDialog", "账号自动续期", "管理本地账号")) {
+            assertFalse("ScheduleSettingsScreen still contains $removed", settings.contains(removed))
+        }
+        assertTrue(settings.contains("教务自动同步"))
+    }
+
+    @Test fun legacySchoolAccountCredentialsArePurgedOnStartup() {
+        val app = source("ChronosApp.kt")
+        assertTrue(app.contains("purgeLegacyAccountCredentials"))
+        val store = source("data/local/security/LocalSecretStore.kt")
+        assertTrue(store.contains("LEGACY_ACCOUNT_PREFS"))
+        assertTrue(store.contains("chronos_school_cred_enc"))
+        assertTrue(store.contains("clear()"))
+        assertEquals(1, Regex("""chronos_school_cred_aes_key""").findAll(store).count())
     }
 
     private fun source(relativePath: String): String {

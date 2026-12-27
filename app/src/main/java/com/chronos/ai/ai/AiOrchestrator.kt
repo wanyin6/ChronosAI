@@ -55,6 +55,11 @@ data class GeneratedTasksCardPayload(
     val taskIds: List<Long>
 )
 
+internal object PrivacyPrompt {
+    const val NOTE =
+        "【本地隐私占位符】形如 {{PHONE_ABC123_1}} 的字符串是应用在发送前替换的占位符，不是真实数据。请把它们当作同一个实体保持一致，不要猜测、补全或拒绝回答。需要写入任务、文件或搜索参数时原样返回对应占位符；最终回答也可使用占位符，应用会在本机还原。图片与原始文件在开启隐私脱敏时不会外发，只会发送可识别的本地 OCR 文字。"
+}
+
 data class ContextUsageInfo(
     val usedTokens: Int = 0,
     val maxTokens: Int = 128_000,
@@ -87,7 +92,12 @@ internal fun isRetryableCloudFailure(error: Throwable): Boolean {
 
 internal fun cloudErrorText(code: Int, body: String): String {
     val clean = body.replace(Regex("\\s+"), " ").trim().take(180)
-    val hint = when (code) {
+    val hint = cloudErrorHint(code)
+    return if (clean.isBlank()) hint else "$hint · $clean"
+}
+
+/** Status-based advice contains no provider text and is safe to show with redaction enabled. */
+internal fun cloudErrorHint(code: Int): String = when (code) {
         400 -> "请求参数不被模型接受，请检查模型是否支持图片、流式输出或工具调用 (HTTP 400)"
         401, 403 -> "API Key 无效、已过期或没有该模型权限 (HTTP $code)"
         404 -> "接口地址或模型名不存在，请检查 Base URL 与 Model Name，必要时点「获取模型」 (HTTP 404)"
@@ -99,8 +109,6 @@ internal fun cloudErrorText(code: Int, body: String): String {
         500, 502, 503, 504 -> "服务商暂时不可用，请稍后重试 (HTTP $code)"
         else -> "服务商返回错误 HTTP $code"
     }
-    return if (clean.isBlank()) hint else "$hint · $clean"
-}
 
 /** Never echo a credential that a provider may have reflected in an error body. */
 internal fun redactSecret(body: String, secret: String): String =
@@ -158,6 +166,17 @@ class AiOrchestrator(
         val usage: TokenUsageDto?
     )
 
+    private class PrivacyExchange(val redactor: PrivacyRedactor) {
+        fun redactOutbound(message: OpenAiMessage): OpenAiMessage = redactor.redactMessage(message)
+
+        fun restoreInbound(message: OpenAiMessage): OpenAiMessage = redactor.restoreMessage(message)
+
+        fun visibleStream(raw: String, flush: Boolean = false): String =
+            redactor.restoreVisiblePrefix(raw, flush)
+
+        fun redactTools(definitions: List<com.chronos.ai.data.remote.dto.ToolDefinition>?): List<com.chronos.ai.data.remote.dto.ToolDefinition>? =
+            definitions?.let(redactor::redactToolDefinitions)
+    }
     companion object {
         private const val MAX_TOOL_ROUNDS = 5
         private const val MAX_CLOUD_ATTEMPTS = 3
@@ -169,6 +188,32 @@ class AiOrchestrator(
         private const val OLD_TOOL_RESULT_MAX_CHARS = 500
         private const val MAX_SYSTEM_PROMPT_CHARS = 12_000
     }
+
+    private fun newPrivacyExchange(config: AppConfig): PrivacyExchange = PrivacyExchange(
+        PrivacyRedactor(
+            customTerms = PrivacyRedactor.normalizeTermsText(config.cloudPrivacyCustomTerms),
+            enabled = config.redactCloudPersonalData
+        )
+    )
+
+    private fun cloudErrorMessage(
+        code: Int,
+        body: String,
+        secret: String,
+        config: AppConfig
+    ): String {
+        val withoutKey = redactSecret(body, secret)
+        val privacySafe = if (config.redactCloudPersonalData) {
+            PrivacyRedactor(PrivacyRedactor.normalizeTermsText(config.cloudPrivacyCustomTerms)).redact(withoutKey)
+        } else withoutKey
+        return cloudErrorText(code, privacySafe)
+    }
+    private fun safeCloudError(code: Int, errBody: String, config: AppConfig): String =
+        if (config.redactCloudPersonalData) {
+            "${cloudErrorHint(code)}（错误详情已隐藏，避免回显个人信息）"
+        } else {
+            cloudErrorMessage(code, errBody, config.apiKey, config)
+        }
 
     fun observeChatMessages(): Flow<List<ChatMessageEntity>> = chatMessageDao.observeAllMessages()
 
@@ -346,6 +391,7 @@ class AiOrchestrator(
         }
 
         val config = appPreferences.getConfig()
+        val privacyExchange = newPrivacyExchange(config)
         val processed = try {
             attachments.mapNotNull { att ->
                 if (!config.useLocalModel && !isActivityCheck && !att.isImage) {
@@ -391,8 +437,12 @@ class AiOrchestrator(
             )
         )
 
-        val imageUrls = processed.mapNotNull { it.imageBase64DataUrl }
-        val textWithExtractedDocs = buildCombinedTextWithAttachments(effectiveText, processed)
+        // Raw media can contain names/IDs that no text rule can reliably find. With privacy on,
+        // only locally OCR'd text is sent; imported workspace file names are masked before the
+        // model can see which file to read.
+        val imageUrls = if (config.redactCloudPersonalData) emptyList() else processed.mapNotNull { it.imageBase64DataUrl }
+        val textWithExtractedDocsRaw = buildCombinedTextWithAttachments(effectiveText, processed)
+        val textWithExtractedDocs = textWithExtractedDocsRaw
         val affectedTaskIds = linkedSetOf<Long>()
         val tools = ToolRegistry.getToolDefinitions(
             enableWebSearch = config.webSearchEnabled,
@@ -411,6 +461,9 @@ class AiOrchestrator(
                 teachingWeek = scheduleRepository.calculateTeachingWeek(LocalDate.now(), config.semesterStartDate)
             )
         }
+        val effectiveSystemPrompt = if (config.redactCloudPersonalData) {
+            systemPrompt + "\n\n" + PrivacyPrompt.NOTE
+        } else systemPrompt
         val readOnlyAllowedTools = setOf(
             ToolRegistry.TOOL_GET_SCHEDULE_AND_TASKS,
             ToolRegistry.TOOL_WEB_SEARCH
@@ -429,16 +482,17 @@ class AiOrchestrator(
             var visionFallbackToTextOnly = false
             for (round in 1..MAX_TOOL_ROUNDS) {
                 _streamingContent.value = ""
-                val requestMessages = buildConversationContext(config, mode, systemPrompt).toMutableList()
+                val requestMessages = buildConversationContext(config, mode, effectiveSystemPrompt).toMutableList()
                 // 每轮保留文件索引和图片识别信息
                 if (processed.isNotEmpty()) {
                     val lastIdx = requestMessages.indexOfLast { it.role == "user" }
                     if (lastIdx >= 0) {
-                        requestMessages[lastIdx] = if (round == 1 && imageUrls.isNotEmpty() && !visionFallbackToTextOnly) {
-                            OpenAiMessage.multimodal(textWithExtractedDocs, imageUrls)
+                        val outgoingContent = if (round == 1 && imageUrls.isNotEmpty() && !visionFallbackToTextOnly) {
+                            OpenAiMessage.multimodal(textWithExtractedDocsRaw, imageUrls)
                         } else {
-                            OpenAiMessage.text("user", textWithExtractedDocs)
+                            OpenAiMessage.text("user", textWithExtractedDocsRaw)
                         }
+                        requestMessages[lastIdx] = privacyExchange.redactOutbound(outgoingContent)
                     }
                 }
                 _lastRequestInputTokens.value = estimatePromptTokens(requestMessages)
@@ -448,7 +502,7 @@ class AiOrchestrator(
                     config = config,
                     messages = requestMessages,
                     useTools = allowTools,
-                    tools = if (allowTools) tools else null
+                    tools = if (allowTools) tools else null, exchange = privacyExchange
                 )
                 // 若云端模型不支持 Vision 图片输入（常见 HTTP 400），自动降级为纯文本 + OCR 识别结果重试
                 if (responseResult.isFailure && round == 1 && imageUrls.isNotEmpty() && !visionFallbackToTextOnly) {
@@ -456,12 +510,12 @@ class AiOrchestrator(
                     _streamingContent.value = ""
                     val lastIdx = requestMessages.indexOfLast { it.role == "user" }
                     if (lastIdx >= 0) {
-                        requestMessages[lastIdx] = OpenAiMessage.text("user", textWithExtractedDocs)
+                        requestMessages[lastIdx] = privacyExchange.redactOutbound(OpenAiMessage.text("user", textWithExtractedDocsRaw))
                         responseResult = callCloudWithRetry(
                             config = config,
                             messages = requestMessages,
                             useTools = allowTools,
-                            tools = if (allowTools) tools else null
+                            tools = if (allowTools) tools else null, exchange = privacyExchange
                         )
                     }
                 }
@@ -479,7 +533,7 @@ class AiOrchestrator(
                         val compactMessages = buildList {
                             if (sysMsg != null) add(sysMsg)
                             if (handoff != null) add(OpenAiMessage.text("assistant", handoff.content))
-                            add(OpenAiMessage.text("user", compactUserText))
+                            add(privacyExchange.redactOutbound(OpenAiMessage.text("user", textWithExtractedDocsRaw.take(12_000))))
                         }
                         // Never offer another write tool after a write already committed in this turn.
                         val safeTools = allowTools && affectedTaskIds.isEmpty()
@@ -487,7 +541,7 @@ class AiOrchestrator(
                             config = config,
                             messages = compactMessages,
                             useTools = safeTools,
-                            tools = if (safeTools) tools else null
+                            tools = if (safeTools) tools else null, exchange = privacyExchange
                         )
                     }
                 }
@@ -644,25 +698,23 @@ class AiOrchestrator(
         } catch (e: IllegalArgumentException) {
             return Result.failure(e)
         }
-        val tempConfig = AppConfig(
+        val saved = appPreferences.getConfig()
+        val tempConfig = saved.copy(
             apiBaseUrl = secureBaseUrl,
             apiKey = apiKey,
             modelName = modelName
         )
+        val privacyExchange = newPrivacyExchange(tempConfig)
         val probeMessages = listOf(
             OpenAiMessage.text(role = "user", content = "请回复：连接成功")
         )
         val startedAt = System.currentTimeMillis()
-        return callCloudWithRetry(tempConfig, probeMessages, useTools = false, tools = null)
+        return callCloudWithRetry(tempConfig, probeMessages, useTools = false, tools = null, exchange = privacyExchange)
             .map { outcome ->
                 val elapsed = System.currentTimeMillis() - startedAt
                 val reply = outcome.message.textContent?.trim()?.take(60) ?: "连接成功"
                 "$reply（${elapsed} ms）"
             }
-    }
-
-    private fun cloudErrorMessage(code: Int, body: String, secret: String): String {
-        return cloudErrorText(code, redactSecret(body, secret))
     }
 
     /**
@@ -712,6 +764,7 @@ class AiOrchestrator(
      */
     suspend fun parseCoursesFromRawText(rawContent: String): Result<List<CourseEntity>> {
         val config = appPreferences.getConfig()
+        val privacyExchange = newPrivacyExchange(config)
         if (config.useLocalModel) return Result.failure(IllegalStateException("本地模式已关闭云端请求"))
         if (config.apiKey.isBlank()) {
             return Result.failure(IllegalStateException("请先在设置中配置 BYOK 模型 API Key"))
@@ -719,10 +772,10 @@ class AiOrchestrator(
         // 截断超长网页内容，避免超出上下文窗口
         val truncated = rawContent.trim().take(28_000)
         val messages = listOf(
-            OpenAiMessage.text(role = "system", content = PromptTemplates.COURSE_EXTRACTION_SYSTEM_PROMPT),
+            OpenAiMessage.text(role = "system", content = withPrivacyNote(PromptTemplates.COURSE_EXTRACTION_SYSTEM_PROMPT, config)),
             OpenAiMessage.text(role = "user", content = truncated)
         )
-        val reply = callLlmWithRetry(config, messages, useTools = false, tools = null)
+        val reply = callLlmWithRetry(config, messages, useTools = false, tools = null, exchange = privacyExchange)
             .getOrElse { return Result.failure(it) }
 
         val content = reply.message.textContent.orEmpty()
@@ -740,18 +793,21 @@ class AiOrchestrator(
      */
     suspend fun requestRawJsonCompletion(systemPrompt: String, userPrompt: String): Result<String> {
         val config = appPreferences.getConfig()
+        val privacyExchange = newPrivacyExchange(config)
         if (config.useLocalModel) return Result.failure(IllegalStateException("本地模式已关闭云端请求"))
         if (config.apiKey.isBlank()) {
             return Result.failure(IllegalStateException("未配置 API Key"))
         }
         val messages = listOf(
-            OpenAiMessage.text(role = "system", content = systemPrompt),
+            OpenAiMessage.text(role = "system", content = withPrivacyNote(systemPrompt, config)),
             OpenAiMessage.text(role = "user", content = userPrompt)
         )
-        return callLlmWithRetry(config, messages, useTools = false, tools = null)
+        return callLlmWithRetry(config, messages, useTools = false, tools = null, exchange = privacyExchange)
             .map { extractJsonArray(it.message.textContent.orEmpty()) }
     }
 
+    private fun withPrivacyNote(prompt: String, config: AppConfig): String =
+        if (config.redactCloudPersonalData) prompt + "\n\n" + PrivacyPrompt.NOTE else prompt
     private fun buildCombinedTextWithAttachments(
         userText: String,
         attachments: List<ProcessedAttachment>
@@ -910,13 +966,15 @@ class AiOrchestrator(
         config: AppConfig,
         messages: List<OpenAiMessage>,
         useTools: Boolean,
-        tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?
+        tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
+        exchange: PrivacyExchange
     ): Result<LlmCallOutcome> = withContext(Dispatchers.IO) {
         val url = OpenAiClientFactory.resolveChatCompletionsUrl(requireSecureCloudUrl(config.apiBaseUrl))
+        val outboundMessages = if (exchange.redactor.enabled) messages.map(exchange::redactOutbound) else messages
         val reqObj = ChatCompletionRequest(
             model = config.modelName,
-            messages = messages,
-            tools = if (useTools) tools else null,
+            messages = outboundMessages,
+            tools = if (useTools) exchange.redactTools(tools) else null,
             toolChoice = if (useTools) "auto" else null,
             temperature = cloudTemperature(config.modelName),
             stream = true,
@@ -944,10 +1002,12 @@ class AiOrchestrator(
                 call.execute().use { resp ->
                     if (!resp.isSuccessful) {
                         val errBody = resp.body?.string().orEmpty()
+                        val safeError = safeCloudError(resp.code, errBody, config)
                         throw CloudHttpException(
                             statusCode = resp.code,
                             retryAfterMs = parseRetryAfterMillis(resp.header("Retry-After")),
-                            message = cloudErrorMessage(resp.code, errBody, config.apiKey)
+                            message = safeError,
+                            diagnosticBody = errBody
                         )
                     }
                     val contentType = resp.header("Content-Type").orEmpty()
@@ -966,7 +1026,7 @@ class AiOrchestrator(
                         val now = System.currentTimeMillis()
                         if (!pendingVisibleText && !force) return
                         if (force || now - lastVisibleUpdateAt >= 32L) {
-                            _streamingContent.value = accumulator.textSnapshot()
+                            _streamingContent.value = exchange.visibleStream(accumulator.textSnapshot(), flush = force)
                             lastVisibleUpdateAt = now
                             pendingVisibleText = false
                         }
@@ -986,6 +1046,9 @@ class AiOrchestrator(
                                 _streamingContent.value = "正在思考推理过程…"
                             }
                         } catch (parseError: IOException) {
+                            if (config.redactCloudPersonalData) {
+                                throw IOException("服务商返回错误（详情已隐藏）")
+                            }
                             throw parseError
                         } catch (_: Exception) {
                             // Ignore malformed non-critical SSE frames from incompatible providers.
@@ -1014,12 +1077,13 @@ class AiOrchestrator(
                         val reasoningHint = if (decoded.reasoningLength > 0) "模型只输出了推理过程，请重试或关闭深度思考模式。" else "云端模型未返回可用内容，请重试或更换模型"
                         throw IOException(reasoningHint)
                     } else {
+                        val rawMessage = OpenAiMessage.text(
+                            role = "assistant",
+                            content = decoded.text,
+                            toolCalls = decoded.toolCalls
+                        )
                         LlmCallOutcome(
-                            message = OpenAiMessage.text(
-                                role = "assistant",
-                                content = decoded.text,
-                                toolCalls = decoded.toolCalls
-                            ),
+                            message = exchange.restoreInbound(rawMessage),
                             usage = decoded.usage
                         )
                     }
@@ -1043,14 +1107,14 @@ class AiOrchestrator(
             if (err is IOException) {
                 if (shouldFallbackToNonStream(err)) {
                     _streamingContent.value = ""
-                    callLlm(config, messages, useTools, tools)
+                    callLlm(config, messages, useTools, tools, exchange)
                 } else {
                     _streamingContent.value = ""
                     Result.failure(err)
                 }
             } else {
                 _streamingContent.value = ""
-                callLlm(config, messages, useTools, tools)
+                callLlm(config, messages, useTools, tools, exchange)
             }
         }
     }
@@ -1062,12 +1126,13 @@ class AiOrchestrator(
         config: AppConfig,
         messages: List<OpenAiMessage>,
         useTools: Boolean,
-        tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?
+        tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
+        exchange: PrivacyExchange
     ): Result<LlmCallOutcome> {
         var last: Throwable? = null
         var attempt = 1
         while (attempt <= MAX_CLOUD_ATTEMPTS) {
-            val result = callLlmStreaming(config, messages, useTools, tools)
+            val result = callLlmStreaming(config, messages, useTools, tools, exchange)
             if (result.isSuccess) return result
             last = result.exceptionOrNull()
             if (attempt == MAX_CLOUD_ATTEMPTS || last == null || !isRetryableCloudError(last)) break
@@ -1084,12 +1149,13 @@ class AiOrchestrator(
         config: AppConfig,
         messages: List<OpenAiMessage>,
         useTools: Boolean,
-        tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?
+        tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
+        exchange: PrivacyExchange
     ): Result<LlmCallOutcome> {
         var last: Throwable? = null
         var attempt = 1
         while (attempt <= MAX_CLOUD_ATTEMPTS) {
-            val result = callLlm(config, messages, useTools, tools)
+            val result = callLlm(config, messages, useTools, tools, exchange)
             if (result.isSuccess) return result
             last = result.exceptionOrNull()
             if (attempt == MAX_CLOUD_ATTEMPTS || last == null || !isRetryableCloudError(last)) break
@@ -1105,13 +1171,15 @@ class AiOrchestrator(
         config: AppConfig,
         messages: List<OpenAiMessage>,
         useTools: Boolean,
-        tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?
+        tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
+        exchange: PrivacyExchange
     ): Result<LlmCallOutcome> {
         val url = OpenAiClientFactory.resolveChatCompletionsUrl(requireSecureCloudUrl(config.apiBaseUrl))
+        val outboundMessages = if (exchange.redactor.enabled) messages.map(exchange::redactOutbound) else messages
         val request = ChatCompletionRequest(
             model = config.modelName,
-            messages = messages,
-            tools = if (useTools) tools else null,
+            messages = outboundMessages,
+            tools = if (useTools) exchange.redactTools(tools) else null,
             toolChoice = if (useTools) "auto" else null,
             temperature = cloudTemperature(config.modelName)
         )
@@ -1128,7 +1196,8 @@ class AiOrchestrator(
                     CloudHttpException(
                         statusCode = response.code(),
                         retryAfterMs = parseRetryAfterMillis(response.headers()["Retry-After"]),
-                        message = cloudErrorMessage(response.code(), errBody, config.apiKey)
+                        message = safeCloudError(response.code(), errBody, config),
+                        diagnosticBody = errBody
                     )
                 )
             }
@@ -1136,20 +1205,23 @@ class AiOrchestrator(
             val body = response.body()
                 ?: return Result.failure(IOException("模型返回空响应体"))
             body.error?.message?.let { errMsg ->
-                return Result.failure(IOException("API 错误: $errMsg"))
+                val safe = safeCloudError(502, errMsg, config)
+                return Result.failure(IOException("API 错误: $safe"))
             }
             val message = body.choices.firstOrNull()?.message
                 ?: return Result.failure(IOException("模型响应中未包含 choices[0].message"))
 
-            Result.success(LlmCallOutcome(message = message, usage = body.usage))
+            Result.success(LlmCallOutcome(message = exchange.restoreInbound(message), usage = body.usage))
         } catch (e: CancellationException) {
             throw e
         } catch (e: SocketTimeoutException) {
             Result.failure(IOException("请求超时，请检查网络或切换响应更快的模型", e))
         } catch (e: IOException) {
-            Result.failure(IOException("网络连接失败：${e.message}", e))
+            val detail = if (config.redactCloudPersonalData) "" else "：${e.message}"
+            Result.failure(IOException("网络连接失败$detail", e))
         } catch (e: Exception) {
-            Result.failure(IllegalStateException("解析模型响应异常：${e.message}", e))
+            val detail = if (config.redactCloudPersonalData) "（服务商返回的内容无法解析）" else "：${e.message}"
+            Result.failure(IllegalStateException("解析模型响应异常$detail", e))
         }
     }
 

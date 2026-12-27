@@ -32,18 +32,7 @@ class DailyCourseSyncWorker(
             return if (runAttemptCount < 2) Result.retry() else Result.failure()
         }
         if (!config.autoSyncCoursesEnabled) return Result.success()
-        if (config.schoolCookie.isBlank()) {
-            val hasSaved = try {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    app.container.schoolCredentialStore.hasSavedCredentials()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                return Result.success()
-            }
-            if (!hasSaved) return Result.success()
-        }
+        if (config.schoolCookie.isBlank()) return Result.success()
         val sync = try {
             app.container.courseSyncEngine.syncCoursesNow(isAuto = true)
         } catch (e: CancellationException) {
@@ -53,7 +42,7 @@ class DailyCourseSyncWorker(
         }
         if (sync.isSuccess) return Result.success()
         val message = sync.exceptionOrNull()?.message.orEmpty()
-        val permanent = listOf("验证码", "密码", "账号", "HTTPS", "主机", "未配置").any { it in message }
+        val permanent = listOf("验证码", "密码", "账号", "过期", "登录会话", "HTTPS", "主机", "未配置").any { it in message }
         return if (!permanent && runAttemptCount < 2) Result.retry() else Result.success()
     }
 

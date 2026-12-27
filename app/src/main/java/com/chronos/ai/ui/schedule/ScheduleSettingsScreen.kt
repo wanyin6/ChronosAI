@@ -34,8 +34,6 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
@@ -104,7 +102,6 @@ fun ScheduleSettingsScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     var showAddCourseDialog by remember { mutableStateOf(false) }
-    var showSchoolAccountDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
@@ -151,15 +148,10 @@ fun ScheduleSettingsScreen(
                     semesterStartDate = uiState.config.semesterStartDate,
                     autoSyncEnabled = uiState.config.autoSyncCoursesEnabled,
                     hasCookie = uiState.config.schoolCookie.isNotBlank() && uiState.config.courseScheduleUrl.isNotBlank(),
-                    savedStudentIdMasked = uiState.savedStudentIdMasked,
                     lastSyncInfo = uiState.config.lastCourseSyncInfo,
                     isSyncing = uiState.isSyncingCourses,
                     onToggleAutoSync = viewModel::setAutoSyncCoursesEnabled,
                     onSyncNow = viewModel::syncCoursesNow,
-                    onOpenSchoolAccount = {
-                        viewModel.clearSchoolAccountError()
-                        showSchoolAccountDialog = true
-                    },
                     onAddManual = { showAddCourseDialog = true },
                     onImportClick = {
                         if (onOpenCourseImport != null) {
@@ -183,6 +175,8 @@ fun ScheduleSettingsScreen(
                     onFetchModels = viewModel::fetchModels,
                     onClearAvailableModels = viewModel::clearAvailableModels,
                     onSetUseLocalModel = viewModel::setUseLocalModel,
+                    onSetCloudRedactionEnabled = viewModel::setCloudRedactionEnabled,
+                    onSaveCloudPrivacyCustomTerms = viewModel::saveCloudPrivacyCustomTerms,
                     onSetWhaleWidgetEnabled = viewModel::setWhaleWidgetEnabled,
                     onSelectLocalModel = viewModel::selectLocalModel,
                     onDownloadLocalModel = viewModel::downloadLocalModel,
@@ -208,30 +202,6 @@ fun ScheduleSettingsScreen(
             }
         )
     }
-
-    if (showSchoolAccountDialog) {
-        SchoolAccountDialog(
-            initialStudentId = uiState.savedStudentId,
-            savedStudentIdMasked = uiState.savedStudentIdMasked,
-            isSaving = uiState.isSavingSchoolAccount,
-            errorMessage = uiState.schoolAccountError,
-            onDismiss = {
-                if (!uiState.isSavingSchoolAccount) {
-                    viewModel.clearSchoolAccountError()
-                    showSchoolAccountDialog = false
-                }
-            },
-            onSaveAndVerify = { sid, pwd ->
-                viewModel.saveSchoolAccountAndSync(sid, pwd) {
-                    showSchoolAccountDialog = false
-                }
-            },
-            onClearCredentials = {
-                viewModel.clearSchoolAccount()
-                showSchoolAccountDialog = false
-            }
-        )
-    }
 }
 
 @Composable
@@ -240,12 +210,10 @@ private fun WeeklyCoursesTab(
     semesterStartDate: String,
     autoSyncEnabled: Boolean,
     hasCookie: Boolean,
-    savedStudentIdMasked: String?,
     lastSyncInfo: String,
     isSyncing: Boolean,
     onToggleAutoSync: (Boolean) -> Unit,
     onSyncNow: () -> Unit,
-    onOpenSchoolAccount: () -> Unit,
     onAddManual: () -> Unit,
     onImportClick: () -> Unit,
     onDeleteCourse: (Long) -> Unit
@@ -270,7 +238,7 @@ private fun WeeklyCoursesTab(
     val grouped = listFilteredCourses.groupBy { it.dayOfWeek }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 自动同步状态条（支持本地加密账号自动续期）
+        // 手动登录后的教务会话同步状态
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -292,13 +260,9 @@ private fun WeeklyCoursesTab(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = when {
-                                !autoSyncEnabled -> "原校教务自动同步已关闭"
-                                savedStudentIdMasked != null ->
-                                    "已启用自动续期（$savedStudentIdMasked · 仅存本地）"
-                                hasCookie ->
-                                    "仅保存 Cookie（约 30 分钟失效）"
-                                else ->
-                                    "未配置教务自动同步"
+                                !autoSyncEnabled -> "教务自动同步已关闭"
+                                hasCookie -> "已保存教务会话，过期后需重新登录"
+                                else -> "未登录教务，请先在课表导入中登录"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold
@@ -318,31 +282,19 @@ private fun WeeklyCoursesTab(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(
-                        onClick = onOpenSchoolAccount,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = if (savedStudentIdMasked != null) Icons.Default.Lock else Icons.Default.Key,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (savedStudentIdMasked != null) "管理本地账号" else "账号自动续期",
-                            style = MaterialTheme.typography.labelMedium
-                        )
+                    TextButton(onClick = onImportClick, enabled = !isSyncing) {
+                        Text("重新登录", style = MaterialTheme.typography.labelMedium)
                     }
-                    TextButton(onClick = onSyncNow, enabled = !isSyncing) {
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = onSyncNow, enabled = !isSyncing && hasCookie) {
                         if (isSyncing) {
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(4.dp))
                         }
-                        Text("同步原校", style = MaterialTheme.typography.labelMedium)
+                        Text("立即同步", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -753,6 +705,8 @@ private fun SettingsTab(
     onFetchModels: (String, String) -> Unit,
     onClearAvailableModels: () -> Unit,
     onSetUseLocalModel: (Boolean) -> Unit,
+    onSetCloudRedactionEnabled: (Boolean) -> Unit,
+    onSaveCloudPrivacyCustomTerms: (String) -> Unit,
     onSetWhaleWidgetEnabled: (Boolean) -> Unit,
     onSelectLocalModel: (String) -> Unit,
     onDownloadLocalModel: (String) -> Unit,
@@ -765,6 +719,7 @@ private fun SettingsTab(
     var apiKey by remember(uiState.config.apiKey) { mutableStateOf(uiState.config.apiKey) }
     var modelName by remember(uiState.config.modelName) { mutableStateOf(uiState.config.modelName) }
     var customPrompt by remember(uiState.config.customSystemPrompt) { mutableStateOf(uiState.config.customSystemPrompt) }
+    var privacyTerms by remember(uiState.config.cloudPrivacyCustomTerms) { mutableStateOf(uiState.config.cloudPrivacyCustomTerms) }
     var semesterDate by remember(uiState.config.semesterStartDate) { mutableStateOf(uiState.config.semesterStartDate) }
     var noAlarmBeforeClass by remember(uiState.config.noAlarmBeforeFirstClassEnd) {
         mutableStateOf(uiState.config.noAlarmBeforeFirstClassEnd)
@@ -819,6 +774,78 @@ private fun SettingsTab(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (!uiState.config.useLocalModel) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
+                        ),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("发送云端前脱敏", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "在本机把个人信息换成占位符，收到回复后再还原。默认开启。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = uiState.config.redactCloudPersonalData,
+                                    onCheckedChange = onSetCloudRedactionEnabled
+                                )
+                            }
+                            Text(
+                                "手机号、邮箱、证件号、银行卡、学号、带字段说明的姓名/学校/地址、密码与密钥会脱敏。中转站仍能看到对话结构与任务意图。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "开启时不会发送原始图片、音频或附件文件，只向模型发送本机识别出的文字；本地识别的文字会先脱敏。普通课程名和日期一般保留。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedTextField(
+                                value = privacyTerms,
+                                onValueChange = { privacyTerms = it },
+                                label = { Text("自定义隐私词条（每行一个，可选）") },
+                                placeholder = { Text("例如：我的真实姓名\n宿舍楼名\n实习公司") },
+                                minLines = 2,
+                                maxLines = 5,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "未带“姓名：”等标签的姓名或地址可能漏识别；把固定词加入后每次都会替换，也可以加入字段名，例如 password。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                OutlinedButton(onClick = { onSaveCloudPrivacyCustomTerms(privacyTerms) }) { Text("保存词条") }
+                            }
+                            if (!uiState.config.redactCloudPersonalData) {
+                                Text(
+                                    "当前已关闭：中转站会收到原始消息、OCR 文本和可发送的图片/文件。只有在你信任服务商时才建议关闭。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1211,7 +1238,7 @@ private fun SettingsTab(
             ) {
                 Text("本地数据备份与恢复", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "导出或恢复课表、待办与聊天记录 JSON（不包含 API Key、Cookie 与教务账号密码）。",
+                    text = "导出或恢复课表、待办与聊天记录 JSON（不包含 API Key 与教务 Cookie）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1301,130 +1328,6 @@ private fun ModelPickerDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("关闭") }
-        }
-    )
-}
-
-@Composable
-private fun SchoolAccountDialog(
-    initialStudentId: String,
-    savedStudentIdMasked: String?,
-    isSaving: Boolean,
-    errorMessage: String?,
-    onDismiss: () -> Unit,
-    onSaveAndVerify: (String, String) -> Unit,
-    onClearCredentials: () -> Unit
-) {
-    var studentId by remember(initialStudentId) { mutableStateOf(initialStudentId) }
-    var password by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("原校正方账号自动续期")
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                    ),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text(
-                        text = "仅适用 zfjw.fjlzy.com。其他高校请使用多校通用导入。学号与密码仅通过 Android Keystore (AES-256) 硬件加密保存在本机，绝不上传至任何 AI 或第三方服务器；仅在 Cookie 过期时直连学校官方教务静默续期。",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-
-                if (savedStudentIdMasked != null) {
-                    Text(
-                        text = "当前已保存本机账号：$savedStudentIdMasked（重新输入可覆盖）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                OutlinedTextField(
-                    value = studentId,
-                    onValueChange = { studentId = it },
-                    label = { Text("教务学号") },
-                    singleLine = true,
-                    enabled = !isSaving,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("教务密码") },
-                    singleLine = true,
-                    enabled = !isSaving,
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(
-                                imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "显示或隐藏密码"
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                errorMessage?.let { err ->
-                    Text(
-                        text = err,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSaveAndVerify(studentId, password) },
-                enabled = !isSaving && studentId.isNotBlank() && password.isNotBlank()
-            ) {
-                if (isSaving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("验证中...")
-                } else {
-                    Text("验证并本地保存")
-                }
-            }
-        },
-        dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (savedStudentIdMasked != null) {
-                    TextButton(
-                        onClick = onClearCredentials,
-                        enabled = !isSaving
-                    ) {
-                        Text("清除本地账号", color = MaterialTheme.colorScheme.error)
-                    }
-                }
-                TextButton(
-                    onClick = onDismiss,
-                    enabled = !isSaving
-                ) {
-                    Text("取消")
-                }
-            }
         }
     )
 }

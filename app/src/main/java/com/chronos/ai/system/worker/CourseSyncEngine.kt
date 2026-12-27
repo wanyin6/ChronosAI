@@ -1,13 +1,10 @@
 package com.chronos.ai.system.worker
 
-import android.util.Base64
 import com.chronos.ai.ai.AiOrchestrator
 import com.chronos.ai.data.local.dao.ChatMessageDao
 import com.chronos.ai.data.local.datastore.AppPreferences
 import com.chronos.ai.data.local.entity.ChatMessageEntity
 import com.chronos.ai.data.local.entity.CourseEntity
-import com.chronos.ai.data.local.security.SchoolCredentialStore
-import com.chronos.ai.data.local.security.isSchoolUrl
 import com.chronos.ai.data.local.security.sameHttpsOrigin
 import com.chronos.ai.data.remote.OpenAiClientFactory
 import com.chronos.ai.data.repository.ScheduleRepository
@@ -28,14 +25,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.ResponseBody
 import okio.Buffer
-import java.math.BigInteger
-import java.security.KeyFactory
-import java.security.spec.RSAPublicKeySpec
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
-import javax.crypto.Cipher
 
 /**
  * 教务课表自动同步引擎：
@@ -46,203 +39,17 @@ class CourseSyncEngine(
     private val appPreferences: AppPreferences,
     private val scheduleRepository: ScheduleRepository,
     private val aiOrchestrator: AiOrchestrator,
-    private val chatMessageDao: ChatMessageDao,
-    private val schoolCredentialStore: SchoolCredentialStore? = null
+    private val chatMessageDao: ChatMessageDao
 ) {
     private val timeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
     private val json = OpenAiClientFactory.json
     private val client: OkHttpClient by lazy { buildSchoolOkHttpClient(followRedirects = true) }
-    private val noRedirectClient: OkHttpClient by lazy { buildSchoolOkHttpClient(followRedirects = false) }
     @Volatile private var allowedSchoolBaseUrl: String = com.chronos.ai.data.local.datastore.AppConfig.DEFAULT_COURSE_SCHEDULE_URL
 
     companion object {
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
         private const val MAX_RESPONSE_BYTES = 4_000_000L
-    }
-
-    /**
-     * 验证学号密码登录正方新教务，成功后仅在本地 Keystore 加密保存凭据，并立即同步一次课表。
-     */
-    suspend fun verifySaveCredentialsAndSync(
-        studentId: String,
-        password: String
-    ): Result<String> = withContext(Dispatchers.IO) {
-        val cleanId = studentId.trim()
-        if (cleanId.isBlank() || password.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("学号和密码不能为空"))
-        }
-        val loginRes = loginWithCredentials(cleanId, password)
-        if (loginRes.isFailure) {
-            return@withContext Result.failure(
-                loginRes.exceptionOrNull() ?: IllegalStateException("教务登录失败")
-            )
-        }
-        val saved = schoolCredentialStore?.saveCredentials(cleanId, password) ?: false
-        if (!saved) {
-            return@withContext Result.failure(IllegalStateException("登录成功，但系统安全存储不可用，账号未保存"))
-        }
-        val syncRes = syncCoursesNow(isAuto = false)
-        syncRes.fold(
-            onSuccess = { Result.success("已本地加密保存并同步成功：$it") },
-            onFailure = { Result.success("登录验证成功，账号已仅存本地加密保存（课表同步提示：${it.message}）") }
-        )
-    }
-
-    /**
-     * 使用学号与密码静默登录正方新教务 (jwglxt)，刷新并保存最新会话 Cookie。
-     * 账号密码仅直连学校教务域名，不经任何第三方中转。
-     */
-    suspend fun loginWithCredentials(
-        studentId: String,
-        password: String
-    ): Result<String> = withContext(Dispatchers.IO) {
-        val config = appPreferences.getConfig()
-        allowedSchoolBaseUrl = config.courseScheduleUrl
-        val origin = resolveOriginOrNull(config.courseScheduleUrl)
-            ?: return@withContext Result.failure(IllegalArgumentException("教务网址必须使用 HTTPS"))
-        val loginUrl = "$origin/jwglxt/xtgl/login_slogin.html"
-        val pubKeyUrl = "$origin/jwglxt/xtgl/login_getPublicKey.html"
-
-        // 1. GET 登录页，获取初始 Session Cookie 与 csrftoken
-        var sessionCookie = ""
-        val loginHtml: String
-        try {
-            val initReq = Request.Builder()
-                .url(loginUrl)
-                .header("User-Agent", MOBILE_UA)
-                .get()
-                .build()
-            client.newCall(initReq).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return@withContext Result.failure(IllegalStateException("访问教务登录页失败 (HTTP ${resp.code})"))
-                }
-                sessionCookie = mergeCookies(sessionCookie, resp.headers("Set-Cookie"))
-                loginHtml = resp.body?.readTextWithSizeLimit().orEmpty()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return@withContext Result.failure(IllegalStateException("连接学校教务系统失败：${e.message}", e))
-        }
-
-        val csrfToken = Regex("name=\"csrftoken\"[^>]*value=\"([^\"]+)\"")
-            .find(loginHtml)?.groupValues?.getOrNull(1)
-            ?: Regex("id=\"csrftoken\"[^>]*value=\"([^\"]+)\"")
-                .find(loginHtml)?.groupValues?.getOrNull(1)
-            ?: return@withContext Result.failure(IllegalStateException("未在登录页获取到 csrftoken，教务页面结构可能已变更"))
-
-        val needCaptcha = Regex("id=\"dlsfbxyzm\"[^>]*value\\s*=\\s*\"?1\"?").containsMatchIn(loginHtml)
-        if (needCaptcha) {
-            return@withContext Result.failure(IllegalStateException("教务系统当前要求输入图形验证码，请暂时通过「教务导入」手动登录"))
-        }
-
-        // 2. GET RSA 公钥 (modulus & exponent)
-        val pubKeyJson: String
-        try {
-            val keyReq = Request.Builder()
-                .url(pubKeyUrl)
-                .header("User-Agent", MOBILE_UA)
-                .header("Cookie", sessionCookie)
-                .header("Referer", loginUrl)
-                .get()
-                .build()
-            client.newCall(keyReq).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return@withContext Result.failure(IllegalStateException("获取教务加密公钥失败 (HTTP ${resp.code})"))
-                }
-                sessionCookie = mergeCookies(sessionCookie, resp.headers("Set-Cookie"))
-                pubKeyJson = resp.body?.readTextWithSizeLimit().orEmpty()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return@withContext Result.failure(IllegalStateException("获取教务公钥异常：${e.message}", e))
-        }
-
-        val encryptedPwd = try {
-            val keyObj = json.parseToJsonElement(pubKeyJson).jsonObject
-            val modulus = keyObj.str("modulus") ?: error("缺少 modulus")
-            val exponent = keyObj.str("exponent") ?: error("缺少 exponent")
-            encryptZfPassword(password, modulus, exponent)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (err: Exception) {
-            return@withContext Result.failure(IllegalStateException("教务密码加密失败：${err.message}", err))
-        }
-
-        // 3. POST 登录表单（禁止自动重定向，直接检查 302 跳转并收齐 Set-Cookie）
-        val formBody = FormBody.Builder()
-            .add("csrftoken", csrfToken)
-            .add("language", "zh_CN")
-            .add("yhm", studentId.trim())
-            .add("mm", encryptedPwd)
-            .build()
-
-        val postReq = Request.Builder()
-            .url(loginUrl)
-            .header("User-Agent", MOBILE_UA)
-            .header("Cookie", sessionCookie)
-            .header("Referer", loginUrl)
-            .header("Origin", origin)
-            .post(formBody)
-            .build()
-
-        var redirectLocation: String? = null
-        var postStatusCode = 0
-        var postBody = ""
-        try {
-            noRedirectClient.newCall(postReq).execute().use { resp ->
-                postStatusCode = resp.code
-                sessionCookie = mergeCookies(sessionCookie, resp.headers("Set-Cookie"))
-                redirectLocation = resp.header("Location")
-                postBody = resp.body?.readTextWithSizeLimit().orEmpty()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return@withContext Result.failure(IllegalStateException("提交教务登录请求失败：${e.message}", e))
-        }
-
-        val redirectedToApp = postStatusCode in 300..399 &&
-            !redirectLocation.isNullOrBlank() &&
-            !redirectLocation!!.contains("login_slogin", ignoreCase = true)
-
-        if (!redirectedToApp) {
-            val serverTip = Regex("id=\"tips\"[^>]*>([\\s\\S]*?)</p>", RegexOption.IGNORE_CASE)
-                .find(postBody)?.groupValues?.getOrNull(1)
-                ?.let { stripHtml(it) }
-                ?.takeIf { it.isNotBlank() }
-                ?: "学号或密码错误，或教务系统要求验证码"
-            return@withContext Result.failure(IllegalStateException("教务登录失败：$serverTip"))
-        }
-
-        // 4. 跟进一次重定向页面以收集服务端可能下发的后续 Cookie
-        val followUrl = if (redirectLocation!!.startsWith("http", ignoreCase = true)) {
-            redirectLocation!!
-        } else {
-            "$origin${if (redirectLocation!!.startsWith("/")) "" else "/"}$redirectLocation"
-        }
-        try {
-            require(sameHttpsOrigin(followUrl, config.courseScheduleUrl))
-            val followReq = Request.Builder()
-                .url(followUrl)
-                .header("User-Agent", MOBILE_UA)
-                .header("Cookie", sessionCookie)
-                .get()
-                .build()
-            noRedirectClient.newCall(followReq).execute().use { resp ->
-                sessionCookie = mergeCookies(sessionCookie, resp.headers("Set-Cookie"))
-            }
-
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // The redirect target is optional; keep the cookies already obtained.
-        }
-
-        appPreferences.saveSchoolSession(cookie = sessionCookie)
-        Result.success(sessionCookie)
     }
 
     suspend fun syncCoursesNow(isAuto: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
@@ -255,71 +62,33 @@ class CourseSyncEngine(
         val safeOrigin = resolveOriginOrNull(config.courseScheduleUrl)
             ?: return@withContext Result.failure(IllegalArgumentException("教务网址必须使用 HTTPS，请重新填写学校入口"))
 
-        var latestCookie = config.schoolCookie
-        val savedCreds = withContext(Dispatchers.IO) {
-            schoolCredentialStore?.loadCredentials()
-        }
-
-        if (latestCookie.isBlank()) {
-            if (savedCreds != null) {
-                latestCookie = loginWithCredentials(savedCreds.studentId, savedCreds.password).getOrElse { err ->
-                    val msg = "自动登录续期失败：${err.message}"
-                    appPreferences.setLastCourseSyncInfo("${nowLabel()} $msg")
-                    return@withContext Result.failure(IllegalStateException(msg, err))
-                }
-            } else {
-                val msg = "请先配置「账号自动续期」或进入「教务导入」登录一次"
-                return@withContext Result.failure(IllegalStateException(msg))
-            }
-        }
-
         val targetUrl = config.courseScheduleUrl
         if (!targetUrl.startsWith("$safeOrigin/", ignoreCase = true)) {
-            return@withContext Result.failure(IllegalArgumentException("教务网址主机与登录入口不一致"))
+            return@withContext Result.failure(
+                IllegalArgumentException("教务网址主机与已保存的登录入口不一致，请重新登录当前学校")
+            )
         }
-        var pageFetch = fetchSchedulePage(targetUrl, latestCookie).getOrElse { err ->
+        if (config.schoolCookie.isBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException("尚未保存教务登录会话，请进入「课表导入 → 原校正方」登录一次")
+            )
+        }
+
+        val pageFetch = fetchSchedulePage(targetUrl, config.schoolCookie).getOrElse { err ->
             val msg = "教务网络请求失败：${err.message}"
             appPreferences.setLastCourseSyncInfo("${nowLabel()} 失败：$msg")
             return@withContext Result.failure(err)
         }
-        latestCookie = pageFetch.updatedCookie
-
-        // 若 Cookie 已失效，优先尝试用本地加密保存的账号自动静默续期并重试一次
-        if (pageFetch.looksLikeLogin) {
-            if (savedCreds != null) {
-                val reloginRes = loginWithCredentials(savedCreds.studentId, savedCreds.password)
-                if (reloginRes.isSuccess) {
-                    latestCookie = reloginRes.getOrThrow()
-                    pageFetch = fetchSchedulePage(targetUrl, latestCookie).getOrElse { err ->
-                        val msg = "自动续期后拉取课表失败：${err.message}"
-                        appPreferences.setLastCourseSyncInfo("${nowLabel()} 失败：$msg")
-                        return@withContext Result.failure(err)
-                    }
-                    latestCookie = pageFetch.updatedCookie
-                } else {
-                    val errDetail = reloginRes.exceptionOrNull()?.message ?: "自动续期失败"
-                    appPreferences.setLastCourseSyncInfo("${nowLabel()} $errDetail")
-                    if (isAuto) {
-                        chatMessageDao.insert(
-                            ChatMessageEntity(
-                                role = "assistant",
-                                content = "教务课表自动同步提示：$errDetail。"
-                            )
-                        )
-                    }
-                    return@withContext Result.failure(IllegalStateException(errDetail))
-                }
-            }
-        }
+        val latestCookie = pageFetch.updatedCookie
 
         if (pageFetch.looksLikeLogin) {
-            val expiredMsg = "Cookie 已过期，建议在「周课表 → 账号自动续期」配置本地加密账号，或重新进入「教务导入」"
-            appPreferences.setLastCourseSyncInfo("${nowLabel()} Cookie 已过期")
+            val expiredMsg = "教务登录会话（Cookie）已过期，请进入「课表导入 → 原校正方」重新登录一次。"
+            appPreferences.setLastCourseSyncInfo("${nowLabel()} 教务登录已过期")
             if (isAuto) {
                 chatMessageDao.insert(
                     ChatMessageEntity(
                         role = "assistant",
-                        content = "教务课表自动同步提示：$expiredMsg。"
+                        content = "教务课表自动同步提示：$expiredMsg"
                     )
                 )
             }
@@ -454,17 +223,6 @@ class CourseSyncEngine(
         }
         if (bounded.size > MAX_RESPONSE_BYTES) throw java.io.IOException("教务服务器返回内容过大")
         return bounded.readUtf8()
-    }
-
-    private fun encryptZfPassword(password: String, modulusB64: String, exponentB64: String): String {
-        val modBytes = Base64.decode(modulusB64, Base64.DEFAULT)
-        val expBytes = Base64.decode(exponentB64, Base64.DEFAULT)
-        val pubSpec = RSAPublicKeySpec(BigInteger(1, modBytes), BigInteger(1, expBytes))
-        val pubKey = KeyFactory.getInstance("RSA").generatePublic(pubSpec)
-        val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
-        cipher.init(Cipher.ENCRYPT_MODE, pubKey)
-        val encrypted = cipher.doFinal(password.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(encrypted, Base64.NO_WRAP)
     }
 
     /**

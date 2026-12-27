@@ -233,7 +233,7 @@ private fun UniversityBrowser(close: () -> Unit, collect: (String) -> Unit) {
             }) { Text("打开") }
         }
         if (warning.isNotBlank()) Text(warning,color=MaterialTheme.colorScheme.error)
-        Text(if (current.isEmpty()) "请核对学校官方域名后手动登录，不使用已保存的教务账号。仅支持 HTML 表格，若无法登录请改用文件导入。"
+        Text(if (current.isEmpty()) "请核对学校官方域名后手动登录。仅支持 HTML 表格，若无法登录请改用文件导入。"
             else "当前站点 " + current.toHttpUrlOrNull()?.host.orEmpty(),style=MaterialTheme.typography.bodySmall)
         if (address.isNotEmpty()) {
             AndroidView(modifier = Modifier.weight(1f).fillMaxWidth(),factory = { ctx ->

@@ -14,8 +14,16 @@ import java.io.IOException
 internal class CloudHttpException(
     val statusCode: Int,
     val retryAfterMs: Long?,
-    message: String
-) : IOException(message)
+    message: String,
+    /**
+     * Raw provider diagnostics are kept only in memory for local protocol classification.
+     * Never append this to a user-facing message: some relays echo submitted text or credentials in errors.
+     */
+    private val diagnosticBody: String = ""
+) : IOException(message) {
+    internal fun diagnosticFor(probe: (String) -> Boolean): Boolean =
+        probe("$message\n$diagnosticBody")
+}
 
 internal fun parseRetryAfterMillis(header: String?, nowMillis: Long = System.currentTimeMillis()): Long? {
     val value = header?.trim().orEmpty()
@@ -35,20 +43,26 @@ internal fun cloudTemperature(modelName: String): Double? {
 }
 
 internal fun isContextOverflowError(error: Throwable): Boolean {
-    val text = (error.message ?: "").lowercase()
-    return text.contains("context_length_exceeded") || text.contains("context length") ||
-        text.contains("maximum context") || text.contains("too many tokens") ||
-        text.contains("token limit") || text.contains("token budget") ||
-        text.contains("prompt is too long") || text.contains("too long") && text.contains("token")
+    fun matches(raw: String): Boolean {
+        val text = raw.lowercase()
+        return text.contains("context_length_exceeded") || text.contains("context length") ||
+            text.contains("maximum context") || text.contains("too many tokens") ||
+            text.contains("token limit") || text.contains("token budget") ||
+            text.contains("prompt is too long") || text.contains("too long") && text.contains("token")
+    }
+    if (error is CloudHttpException) return error.diagnosticFor(::matches)
+    return matches(error.message ?: "")
 }
 
 internal fun shouldFallbackToNonStream(error: Throwable): Boolean {
     val http = error as? CloudHttpException ?: return false
     if (http.statusCode != 400) return false
-    val text = (http.message ?: "").lowercase()
-    return text.contains("stream_options") || text.contains("streaming") ||
-        text.contains("stream=true") || text.contains("stream is not") ||
-        text.contains("does not support stream")
+    return http.diagnosticFor { raw ->
+        val text = raw.lowercase()
+        text.contains("stream_options") || text.contains("streaming") ||
+            text.contains("stream=true") || text.contains("stream is not") ||
+            text.contains("does not support stream")
+    }
 }
 
 internal data class DecodedCloudReply(

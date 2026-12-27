@@ -68,14 +68,10 @@ import com.chronos.ai.ai.CourseImportParser
 import com.chronos.ai.data.local.datastore.AppConfig
 import com.chronos.ai.data.local.datastore.AppPreferences
 import com.chronos.ai.data.local.entity.CourseEntity
-import com.chronos.ai.data.local.security.SchoolCredentialStore
 import com.chronos.ai.data.remote.OpenAiClientFactory
 import com.chronos.ai.data.repository.ScheduleRepository
 import com.chronos.ai.system.worker.CourseSyncEngine
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 private const val DEFAULT_JWGL_URL = "https://zfjw.fjlzy.com/jwglxt/xtgl/login_slogin.html"
 
@@ -88,7 +84,6 @@ fun CourseImportScreen(
     courseSyncEngine: CourseSyncEngine,
     scheduleRepository: ScheduleRepository,
     appPreferences: AppPreferences,
-    schoolCredentialStore: SchoolCredentialStore,
     initialPortalUrl: String,
     initialCookie: String,
     onBack: () -> Unit
@@ -104,7 +99,6 @@ fun CourseImportScreen(
     var isParsing by remember { mutableStateOf(false) }
     var loadProgress by remember { mutableIntStateOf(100) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
-    var autoFillHint by remember { mutableStateOf<String?>(null) }
     var sslWarningShown by remember { mutableStateOf(false) }
     var parsedCourses by remember { mutableStateOf<List<CourseEntity>?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -196,10 +190,10 @@ fun CourseImportScreen(
                 )
             }
 
-            autoFillHint?.takeIf { selectedTab == 0 }?.let { hint ->
+            if (selectedTab == 0) {
                 Text(
-                    text = hint,
-                    color = MaterialTheme.colorScheme.primary,
+                    text = "请在此手动登录并打开个人课表。登录会话失效后，需要回到这里重新登录一次。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
                 )
@@ -325,42 +319,6 @@ fun CourseImportScreen(
                                             if (latestCookie.isNotBlank()) {
                                                 appPreferences.saveSchoolSession(cookie = latestCookie)
                                             }
-                                        }
-                                        // 登录页：在 IO 线程解密后，仅在原校正方登录页注入本地保存的凭据。
-                                        if (url.contains("login", ignoreCase = true)) {
-                                            scope.launch {
-                                                val saved = withContext(Dispatchers.IO) {
-                                                    schoolCredentialStore.loadCredentials()
-                                                }
-                                                if (view?.url != url) return@launch
-                                                val jsSid = JSONObject.quote(saved?.studentId.orEmpty())
-                                                val jsPwd = JSONObject.quote(saved?.password.orEmpty())
-                                                val credScript = """
-                                                    (function() {
-                                                        if (location.origin !== 'https://zfjw.fjlzy.com' || !location.pathname.includes('login')) return;
-                                                        var sid = $jsSid;
-                                                        var pwd = $jsPwd;
-                                                        var uEl = document.getElementById('yhm') || document.querySelector('input[name="yhm"]');
-                                                        var pEl = document.getElementById('mm') || document.querySelector('input[name="mm"]:not([type="hidden"])');
-                                                        if (uEl && pEl && sid && pwd) {
-                                                            uEl.value = sid;
-                                                            pEl.value = pwd;
-                                                            uEl.dispatchEvent(new Event('input', { bubbles: true }));
-                                                            pEl.dispatchEvent(new Event('input', { bubbles: true }));
-                                                            uEl.dispatchEvent(new Event('change', { bubbles: true }));
-                                                            pEl.dispatchEvent(new Event('change', { bubbles: true }));
-                                                        }
-                                                    })();
-                                                """.trimIndent()
-                                                view?.evaluateJavascript(credScript, null)
-                                                autoFillHint = if (saved != null) {
-                                                    "已自动填充本地加密保存的账号密码（仅存本机），直接点登录即可。"
-                                                } else {
-                                                    "如需自动续期，请在课表设置中保存教务账号。"
-                                                }
-                                            }
-                                        } else {
-                                            autoFillHint = null
                                         }
                                         // 正方教务登录成功后自动直达个人课表页，免去手动点菜单
                                         if (!autoRedirectedToSchedule && url.contains("index_initMenu", ignoreCase = true)) {
@@ -502,6 +460,11 @@ fun CourseImportScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    Text(
+                        text = "此页用于导入 ICS 或粘贴课表文本。如需读取学校网页，请先在「原校正方 / 多校通用」中手动登录并打开个人课表。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     OutlinedButton(
                         onClick = { icsLauncher.launch(arrayOf("text/calendar", "*/*")) },
                         modifier = Modifier.fillMaxWidth()

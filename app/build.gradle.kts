@@ -25,6 +25,9 @@ android {
         versionName = "1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        providers.gradleProperty("chronosAbi").orNull?.let { abi ->
+            ndk { abiFilters += abi }
+        }
     }
 
     buildTypes {

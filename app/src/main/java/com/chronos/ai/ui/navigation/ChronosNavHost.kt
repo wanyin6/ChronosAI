@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Today
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -41,6 +42,8 @@ import com.chronos.ai.ui.schedule.ScheduleSettingsScreen
 import com.chronos.ai.ui.schedule.ScheduleSettingsViewModel
 import com.chronos.ai.ui.today.TodayScreen
 import com.chronos.ai.ui.today.TodayViewModel
+import com.chronos.ai.ui.school.LearningSchoolScreen
+import com.chronos.ai.ui.school.LearningSchoolViewModel
 import kotlinx.coroutines.launch
 
 private const val ROUTE_COURSE_IMPORT = "course_import"
@@ -50,6 +53,7 @@ sealed class ChronosTab(
     val label: String,
     val icon: ImageVector
 ) {
+    data object School : ChronosTab("school", "学校", Icons.Default.School)
     data object Chat : ChronosTab("chat", "对话", Icons.AutoMirrored.Filled.Chat)
     data object Today : ChronosTab("today", "今日", Icons.Default.Today)
     data object ScheduleSettings : ChronosTab("schedule_settings", "课表", Icons.Default.DateRange)
@@ -62,7 +66,7 @@ fun ChronosMainScreen(container: AppContainer, requestNotifications: () -> Unit)
     val intro = remember { ctx.getSharedPreferences("welcome", 0) }
     var welcome by rememberSaveable { mutableStateOf(!intro.getBoolean("seen", false)) }
     val navController = rememberNavController()
-    val tabs = listOf(ChronosTab.Today, ChronosTab.Chat, ChronosTab.ScheduleSettings, ChronosTab.Settings)
+    val tabs = listOf(ChronosTab.School, ChronosTab.Today, ChronosTab.Chat, ChronosTab.ScheduleSettings, ChronosTab.Settings)
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     val showBottomBar = currentRoute != ROUTE_COURSE_IMPORT
@@ -131,9 +135,15 @@ fun ChronosMainScreen(container: AppContainer, requestNotifications: () -> Unit)
         ) { innerPadding ->
             NavHost(
                 navController = navController,
-                startDestination = ChronosTab.Today.route,
+                startDestination = ChronosTab.School.route,
                 modifier = Modifier.padding(innerPadding)
             ) {
+                composable(ChronosTab.School.route) {
+                    val vm: LearningSchoolViewModel = viewModel(
+                        factory = LearningSchoolViewModel.Factory(container.learningSchoolEngine)
+                    )
+                    LearningSchoolScreen(viewModel = vm, onSetup = { navigateToTab(ChronosTab.Settings) })
+                }
                 composable(ChronosTab.Chat.route) {
                     val vm: ChatViewModel = viewModel(
                         factory = ChatViewModel.Factory(

@@ -63,23 +63,47 @@ class AttachmentProcessor(private val context: Context) {
         TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     }
 
-    suspend fun process(attachment: ChatAttachment): ProcessedAttachment = withContext(Dispatchers.IO) {
+    suspend fun process(attachment: ChatAttachment): ProcessedAttachment = processWithLimits(
+        attachment = attachment,
+        maxChars = MAX_EXTRACTED_CHARS,
+        maxPdfPages = 6,
+        includeImagePayload = true
+    )
+
+    /** Deep, bounded extraction for the private learning workspace. */
+    suspend fun processForLearning(
+        attachment: ChatAttachment,
+        maxChars: Int = 300_000,
+        maxPdfPages: Int = 120
+    ): ProcessedAttachment = processWithLimits(
+        attachment = attachment,
+        maxChars = maxChars.coerceIn(MAX_EXTRACTED_CHARS, 500_000),
+        maxPdfPages = maxPdfPages.coerceIn(6, 200),
+        includeImagePayload = false
+    )
+
+    private suspend fun processWithLimits(
+        attachment: ChatAttachment,
+        maxChars: Int,
+        maxPdfPages: Int,
+        includeImagePayload: Boolean
+    ): ProcessedAttachment = withContext(Dispatchers.IO) {
         val uri = Uri.parse(attachment.uriString)
         val lowerName = attachment.displayName.lowercase()
         val lowerMime = attachment.mimeType.lowercase()
         when {
-            attachment.isImage -> processImage(uri, attachment.displayName)
+            attachment.isImage -> processImage(uri, attachment.displayName, includeImagePayload)
             lowerMime.contains("pdf") || lowerName.endsWith(".pdf") -> {
-                processPdf(uri, attachment.displayName)
+                processPdf(uri, attachment.displayName, maxPages = maxPdfPages, maxChars = maxChars)
             }
             lowerName.endsWith(".docx") || lowerMime.contains("wordprocessingml") -> {
-                processDocx(uri, attachment.displayName)
+                processDocx(uri, attachment.displayName, maxChars)
             }
             lowerName.endsWith(".xlsx") || lowerMime.contains("spreadsheetml") -> {
-                processXlsx(uri, attachment.displayName)
+                processXlsx(uri, attachment.displayName, maxChars)
             }
             lowerName.endsWith(".pptx") || lowerMime.contains("presentationml") -> {
-                processPptx(uri, attachment.displayName)
+                processPptx(uri, attachment.displayName, maxChars)
             }
             lowerName.endsWith(".doc") || lowerName.endsWith(".xls") || lowerName.endsWith(".ppt") -> {
                 ProcessedAttachment(
@@ -89,15 +113,15 @@ class AttachmentProcessor(private val context: Context) {
                     imageBase64DataUrl = null
                 )
             }
-            else -> processPlainText(uri, attachment.displayName)
+            else -> processPlainText(uri, attachment.displayName, maxChars)
         }
     }
 
-    private suspend fun processImage(uri: Uri, name: String): ProcessedAttachment {
+    private suspend fun processImage(uri: Uri, name: String, includeImagePayload: Boolean): ProcessedAttachment {
         val bitmap = decodeScaledBitmap(uri, maxDimension = 1280)
             ?: return ProcessedAttachment(name, true, "[图片读取失败]", null)
 
-        val base64Url = bitmapToDataUrl(bitmap)
+        val base64Url = if (includeImagePayload) bitmapToDataUrl(bitmap) else null
         val ocrText = runCatching {
             val image = InputImage.fromBitmap(bitmap, 0)
             textRecognizer.process(image).awaitResult().text.trim()
@@ -112,13 +136,20 @@ class AttachmentProcessor(private val context: Context) {
         )
     }
 
-    internal suspend fun processPdf(uri: Uri, name: String, pageIndex: Int? = null): ProcessedAttachment {
+    internal suspend fun processPdf(
+        uri: Uri,
+        name: String,
+        pageIndex: Int? = null,
+        maxPages: Int = 6,
+        maxChars: Int = MAX_EXTRACTED_CHARS
+    ): ProcessedAttachment {
         val sb = StringBuilder()
         runCatching {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
                 PdfRenderer(pfd).use { renderer ->
-                    val maxPages = renderer.pageCount.coerceAtMost(6)
-                    for (i in (pageIndex?.let { it..it } ?: (0 until maxPages))) {
+                    val pageLimit = renderer.pageCount.coerceAtMost(maxPages)
+                    for (i in (pageIndex?.let { it..it } ?: (0 until pageLimit))) {
+                        if (sb.length >= maxChars) break
                         renderer.openPage(i).use { page ->
                             val bmp = Bitmap.createBitmap(
                                 (page.width * 1.5f).toInt().coerceAtMost(1400),
@@ -140,13 +171,13 @@ class AttachmentProcessor(private val context: Context) {
             }
         }
         val text = sb.toString().trim().ifBlank { "[PDF 未识别出文字]" }
-        return ProcessedAttachment(name, false, if (pageIndex == null) text.take(MAX_EXTRACTED_CHARS) else text, null)
+        return ProcessedAttachment(name, false, text.take(maxChars), null)
     }
 
     /**
      * 解析 Word (.docx) 文档：提取正文段落与表格内容
      */
-    private fun processDocx(uri: Uri, name: String): ProcessedAttachment {
+    private fun processDocx(uri: Uri, name: String, maxChars: Int): ProcessedAttachment {
         val extracted = runCatching {
             val xmlEntries = readZipXmlEntries(uri) { entryName ->
                 entryName == "word/document.xml" ||
@@ -160,7 +191,7 @@ class AttachmentProcessor(private val context: Context) {
             "[Word 文档解析失败：${err.message}]"
         }
         val clean = extracted.trim().ifBlank { "[Word 文档内容为空]" }
-        return ProcessedAttachment(name, false, clean.take(MAX_EXTRACTED_CHARS), null)
+        return ProcessedAttachment(name, false, clean.take(maxChars), null)
     }
 
     internal fun extractWordXmlText(xmlBytes: ByteArray): String {
@@ -225,7 +256,7 @@ class AttachmentProcessor(private val context: Context) {
     /**
      * 解析 Excel (.xlsx) 工作簿：解析 sharedStrings、styles（日期格式）与所有工作表单元格
      */
-    private fun processXlsx(uri: Uri, name: String): ProcessedAttachment {
+    private fun processXlsx(uri: Uri, name: String, maxChars: Int): ProcessedAttachment {
         val extracted = runCatching {
             val xmlEntries = readZipXmlEntries(uri) { entryName ->
                 entryName == "xl/sharedStrings.xml" ||
@@ -267,7 +298,7 @@ class AttachmentProcessor(private val context: Context) {
         }
 
         val clean = extracted.trim().ifBlank { "[Excel 表格内容为空]" }
-        return ProcessedAttachment(name, false, clean.take(MAX_EXTRACTED_CHARS), null)
+        return ProcessedAttachment(name, false, clean.take(maxChars), null)
     }
 
     internal fun parseXlsxSharedStrings(xmlBytes: ByteArray): List<String> {
@@ -496,7 +527,7 @@ class AttachmentProcessor(private val context: Context) {
     /**
      * 解析 PowerPoint (.pptx) 幻灯片文本
      */
-    private fun processPptx(uri: Uri, name: String): ProcessedAttachment {
+    private fun processPptx(uri: Uri, name: String, maxChars: Int): ProcessedAttachment {
         val extracted = runCatching {
             val xmlEntries = readZipXmlEntries(uri) { entryName ->
                 entryName.startsWith("ppt/slides/slide") && entryName.endsWith(".xml")
@@ -514,7 +545,7 @@ class AttachmentProcessor(private val context: Context) {
             "[PPT 解析失败：${err.message}]"
         }
         val clean = extracted.trim().ifBlank { "[PPT 中未提取到文字]" }
-        return ProcessedAttachment(name, false, clean.take(MAX_EXTRACTED_CHARS), null)
+        return ProcessedAttachment(name, false, clean.take(maxChars), null)
     }
 
     internal fun extractPptSlideText(xmlBytes: ByteArray): String {
@@ -573,7 +604,7 @@ class AttachmentProcessor(private val context: Context) {
         return match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: Int.MAX_VALUE
     }
 
-    private fun processPlainText(uri: Uri, name: String): ProcessedAttachment {
+    private fun processPlainText(uri: Uri, name: String, maxChars: Int): ProcessedAttachment {
         val rawBytes = runCatching {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 val baos = ByteArrayOutputStream()
@@ -609,7 +640,7 @@ class AttachmentProcessor(private val context: Context) {
         }
 
         val text = String(rawBytes, Charsets.UTF_8).trim().ifBlank { "[文件内容为空]" }
-        return ProcessedAttachment(name, false, text.take(MAX_EXTRACTED_CHARS), null)
+        return ProcessedAttachment(name, false, text.take(maxChars), null)
     }
 
     private fun decodeScaledBitmap(uri: Uri, maxDimension: Int): Bitmap? {

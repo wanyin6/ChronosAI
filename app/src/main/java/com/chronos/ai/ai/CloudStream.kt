@@ -65,6 +65,17 @@ internal fun shouldFallbackToNonStream(error: Throwable): Boolean {
     }
 }
 
+/** A 400 explicitly blaming max_tokens allows one retry without that optional field. Never retry auth or quota errors. */
+internal fun rejectsMaxTokens(error: Throwable): Boolean {
+    val http = error as? CloudHttpException ?: return false
+    if (http.statusCode != 400) return false
+    return http.diagnosticFor { raw ->
+        val text = raw.lowercase()
+        text.contains("max_tokens") || text.contains("max_completion_tokens") || text.contains("max tokens") ||
+            text.contains("max_output_tokens") || text.contains("maximum token") && text.contains("parameter")
+    } && !isContextOverflowError(error)
+}
+
 internal data class DecodedCloudReply(
     val text: String?,
     val reasoningLength: Int,

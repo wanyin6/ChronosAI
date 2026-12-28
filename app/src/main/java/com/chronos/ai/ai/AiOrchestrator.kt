@@ -791,6 +791,44 @@ class AiOrchestrator(
     /**
      * 调用 BYOK 模型执行通用的纯 JSON 推理（供 Phase 3 每日流转 PROJECT 重排复用）
      */
+    suspend fun requestLearningCompletion(
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int = 1_600,
+        onStage: (String) -> Unit = {},
+        onOutput: (String) -> Unit = {}
+    ): Result<String> {
+        val config = appPreferences.getConfig()
+        if (config.useLocalModel) return Result.failure(IllegalStateException("当前选择的是本地模型"))
+        if (config.apiKey.isBlank()) return Result.failure(IllegalStateException("请先配置云端 API"))
+        onStage("正在连接已配置的学习模型")
+        val exchange = newPrivacyExchange(config)
+        val messages = listOf(
+            OpenAiMessage.text("system", withPrivacyNote(systemPrompt, config)),
+            OpenAiMessage.text("user", userPrompt)
+        )
+        val bounded = maxTokens.coerceIn(128, 8_192)
+        val first = callCloudWithRetry(
+            config, messages, useTools = false, tools = null, exchange = exchange,
+            maxTokens = bounded, onStreamText = onOutput
+        )
+        val result = if (first.isFailure && first.exceptionOrNull()?.let(::rejectsMaxTokens) == true) {
+            // Some OpenAI-compatible relays reject max_tokens even though they accept the messages.
+            // Retry only after that explicit 400 diagnosis, once, without the optional field.
+            onStage("当前服务商不接受输出长度参数，正在自动兼容重试")
+            onOutput("")
+            callCloudWithRetry(
+                config, messages, useTools = false, tools = null, exchange = exchange,
+                maxTokens = null, onStreamText = onOutput
+            )
+        } else first
+        return result.map {
+            val text = it.message.textContent.orEmpty().take(60_000)
+            onOutput(text)
+            text
+        }
+    }
+
     suspend fun requestRawJsonCompletion(systemPrompt: String, userPrompt: String): Result<String> {
         val config = appPreferences.getConfig()
         val privacyExchange = newPrivacyExchange(config)
@@ -967,7 +1005,9 @@ class AiOrchestrator(
         messages: List<OpenAiMessage>,
         useTools: Boolean,
         tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
-        exchange: PrivacyExchange
+        exchange: PrivacyExchange,
+        maxTokens: Int? = null,
+        onStreamText: (String) -> Unit = {}
     ): Result<LlmCallOutcome> = withContext(Dispatchers.IO) {
         val url = OpenAiClientFactory.resolveChatCompletionsUrl(requireSecureCloudUrl(config.apiBaseUrl))
         val outboundMessages = if (exchange.redactor.enabled) messages.map(exchange::redactOutbound) else messages
@@ -978,7 +1018,8 @@ class AiOrchestrator(
             toolChoice = if (useTools) "auto" else null,
             temperature = cloudTemperature(config.modelName),
             stream = true,
-            streamOptions = StreamOptionsDto(includeUsage = true)
+            streamOptions = StreamOptionsDto(includeUsage = true),
+            maxTokens = maxTokens
         )
         val reqBody = json.encodeToString(reqObj)
             .toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -1026,7 +1067,9 @@ class AiOrchestrator(
                         val now = System.currentTimeMillis()
                         if (!pendingVisibleText && !force) return
                         if (force || now - lastVisibleUpdateAt >= 32L) {
-                            _streamingContent.value = exchange.visibleStream(accumulator.textSnapshot(), flush = force)
+                            val visible = exchange.visibleStream(accumulator.textSnapshot(), flush = force)
+                            _streamingContent.value = visible
+                            onStreamText(visible)
                             lastVisibleUpdateAt = now
                             pendingVisibleText = false
                         }
@@ -1127,18 +1170,21 @@ class AiOrchestrator(
         messages: List<OpenAiMessage>,
         useTools: Boolean,
         tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
-        exchange: PrivacyExchange
+        exchange: PrivacyExchange,
+        maxTokens: Int? = null,
+        onStreamText: (String) -> Unit = {}
     ): Result<LlmCallOutcome> {
         var last: Throwable? = null
         var attempt = 1
         while (attempt <= MAX_CLOUD_ATTEMPTS) {
-            val result = callLlmStreaming(config, messages, useTools, tools, exchange)
+            val result = callLlmStreaming(config, messages, useTools, tools, exchange, maxTokens, onStreamText)
             if (result.isSuccess) return result
             last = result.exceptionOrNull()
             if (attempt == MAX_CLOUD_ATTEMPTS || last == null || !isRetryableCloudError(last)) break
             val backoff = INITIAL_BACKOFF_MS * (1L shl (attempt - 1))
             val retryAfter = (last as? CloudHttpException)?.retryAfterMs
             delay(retryAfter?.coerceAtMost(10_000L) ?: backoff)
+            onStreamText("")
             attempt++
         }
         return Result.failure(last ?: IOException("云端请求失败"))
@@ -1150,12 +1196,13 @@ class AiOrchestrator(
         messages: List<OpenAiMessage>,
         useTools: Boolean,
         tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
-        exchange: PrivacyExchange
+        exchange: PrivacyExchange,
+        maxTokens: Int? = null
     ): Result<LlmCallOutcome> {
         var last: Throwable? = null
         var attempt = 1
         while (attempt <= MAX_CLOUD_ATTEMPTS) {
-            val result = callLlm(config, messages, useTools, tools, exchange)
+            val result = callLlm(config, messages, useTools, tools, exchange, maxTokens)
             if (result.isSuccess) return result
             last = result.exceptionOrNull()
             if (attempt == MAX_CLOUD_ATTEMPTS || last == null || !isRetryableCloudError(last)) break
@@ -1172,7 +1219,8 @@ class AiOrchestrator(
         messages: List<OpenAiMessage>,
         useTools: Boolean,
         tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
-        exchange: PrivacyExchange
+        exchange: PrivacyExchange,
+        maxTokens: Int? = null
     ): Result<LlmCallOutcome> {
         val url = OpenAiClientFactory.resolveChatCompletionsUrl(requireSecureCloudUrl(config.apiBaseUrl))
         val outboundMessages = if (exchange.redactor.enabled) messages.map(exchange::redactOutbound) else messages
@@ -1181,7 +1229,8 @@ class AiOrchestrator(
             messages = outboundMessages,
             tools = if (useTools) exchange.redactTools(tools) else null,
             toolChoice = if (useTools) "auto" else null,
-            temperature = cloudTemperature(config.modelName)
+            temperature = cloudTemperature(config.modelName),
+            maxTokens = maxTokens
         )
 
         return try {

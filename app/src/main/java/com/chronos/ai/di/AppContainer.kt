@@ -25,6 +25,10 @@ import com.chronos.ai.system.root.RootManager
 import com.chronos.ai.system.widget.ChronosScheduleWidgetProvider
 import com.chronos.ai.system.worker.CourseSyncEngine
 import com.chronos.ai.system.worker.RolloverEngine
+import com.chronos.ai.school.LearningMaterialWorkspace
+import com.chronos.ai.school.LearningModelGateway
+import com.chronos.ai.school.LearningResearchService
+import com.chronos.ai.school.LearningSchoolEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -152,6 +156,29 @@ class AppContainer(context: Context) {
 
     val attachmentProcessor: AttachmentProcessor by lazy {
         AttachmentProcessor(appContext)
+    }
+
+    val learningMaterialWorkspace: LearningMaterialWorkspace by lazy {
+        LearningMaterialWorkspace(appContext, attachmentProcessor)
+    }
+
+    val learningModelGateway: LearningModelGateway by lazy {
+        LearningModelGateway(appPreferences, aiOrchestrator, localModelManager, localLlmEngine)
+    }
+
+    val learningResearchService: LearningResearchService by lazy {
+        LearningResearchService(webSearchClient, learningMaterialWorkspace)
+    }
+
+    val learningSchoolEngine: LearningSchoolEngine by lazy {
+        LearningSchoolEngine(
+            dao = database.learningDao(),
+            schedule = scheduleRepository,
+            gateway = learningModelGateway,
+            research = learningResearchService,
+            workspace = learningMaterialWorkspace,
+            preferences = appPreferences
+        )
     }
 
     val cloudUsageTracker: CloudUsageTracker by lazy {

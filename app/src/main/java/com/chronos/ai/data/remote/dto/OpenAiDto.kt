@@ -25,7 +25,9 @@ data class ChatCompletionRequest(
     val temperature: Double? = 0.3,
     val stream: Boolean? = null,
     @SerialName("stream_options")
-    val streamOptions: StreamOptionsDto? = null
+    val streamOptions: StreamOptionsDto? = null,
+    @SerialName("max_tokens")
+    val maxTokens: Int? = null
 )
 
 @Serializable

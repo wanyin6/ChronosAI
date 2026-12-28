@@ -45,9 +45,15 @@ object AdaptiveLearningPlanner {
             cap.copy(effortMinutes = (cap.effortMinutes - reserved.getOrDefault(day.date, 0)).coerceAtLeast(0))
         }.filter { !it.date.isBefore(today) }.sortedBy { it.date }
         require(capacities.isNotEmpty()) { "截止日期范围内没有可安排的日期" }
-        val capacityLeft = capacities.associate { it.date to it.effortMinutes }.toMutableMap()
+
         val totalCapacity = capacities.sumOf { it.effortMinutes }
         val totalWork = units.sumOf { it.estimateMinutes.coerceIn(5, 2_400) }
+        // Scale the daily load to the horizon, keeping at least one short lesson per study day.
+        val share = (totalWork.toDouble() / totalCapacity.coerceAtLeast(1)).coerceAtMost(1.0)
+        val capacityLeft = capacities.associate { day ->
+            val pace = kotlin.math.ceil(day.effortMinutes * share).toInt().coerceAtLeast(15)
+            day.date to minOf(day.effortMinutes, pace)
+        }.toMutableMap()
         val items = mutableListOf<LearningDayItem>()
         var overallRisk = "ON_TRACK"
 

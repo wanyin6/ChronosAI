@@ -60,4 +60,23 @@ class LearningSchoolTest {
         assertEquals("AT_RISK", result.risk)
         assertTrue(result.explanation.contains("超过可安排容量"))
     }
+
+    @Test fun reservedWorkAndDailyTargetsAreConserved() {
+        val today = LocalDate.now()
+        val days = (0L..6L).map { offset ->
+            DailyScheduleSnapshot(today.plusDays(offset).toString(), 1, 1, emptyList(), emptyList())
+        }
+        val unit = LearningUnit("u", "g", 1, "阅读", "精读", "复述", metric = "篇", targetCount = 12, estimateMinutes = 180)
+        val result = AdaptiveLearningPlanner.plan("g", listOf(unit), days, today = today, reserved = mapOf(today.toString() to 90))
+        assertEquals(6, result.items.size)
+        assertEquals(12, result.items.sumOf { it.targetCount })
+        assertEquals(180, result.items.sumOf { it.durationMinutes })
+        assertTrue(result.items.none { it.dateIso == today.toString() })
+    }
+
+    @Test fun worksheetTreatsQuestionAsText() {
+        val html = com.chronos.ai.ui.school.worksheet("id", "</textarea><script>bad()", "a & b")
+        assertTrue(html.contains("&lt;script&gt;bad()"))
+        assertTrue(html.contains("a &amp; b"))
+    }
 }

@@ -10,11 +10,17 @@
 [![Android CI](https://github.com/wanyin6/ChronosAI/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/wanyin6/ChronosAI/actions/workflows/android.yml)
 [![非商业使用](https://img.shields.io/badge/License-Noncommercial-6751a4)](LICENSE)
 
-### [下载 Android 版 v1.4.2 · 正式版](https://github.com/wanyin6/ChronosAI/releases/download/v1.4.2/ChronosAI-v1.4.2-release.apk)
+### [下载 Android 版 v1.5.0 · 正式版](https://github.com/wanyin6/ChronosAI/releases/download/v1.5.0/ChronosAI-v1.5.0-release.apk)
 
 [版本记录](CHANGELOG.md)　·　[课表模板](course-template.csv)　·　[使用指南](docs/guide.md)　·　[反馈问题](https://github.com/wanyin6/ChronosAI/issues/new/choose)
 
 </div>
+
+## AI 学校
+
+在「学校」里直接说学习目标、基础和期限。资料可选，点回形针添加本机文件。开启全局联网搜索后，规划前会尝试查找公开资料。请核对考试日期和原文来源。
+
+确认路线后，按当天清单进入分步课堂，完成主动回忆和迁移应用。漏做可补记或重排。电脑作答请导出 HTML，在浏览器答题并保存 JSON，传回手机后导入评分。导出的题目与答案是明文。学习记录与课程资料目前只保存在本机，普通备份不包含它们。
 
 ## 第一次使用
 

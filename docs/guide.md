@@ -1,12 +1,12 @@
 # Chronos AI 使用指南
 
-[返回首页](../README.md) · [下载 v1.4.2](https://github.com/wanyin6/ChronosAI/releases/tag/v1.4.2)
+[返回首页](../README.md) · [下载 v1.5.0](https://github.com/wanyin6/ChronosAI/releases/tag/v1.5.0)
 
 ## 安装与升级
 
-在发布页的 Assets 下选择 `ChronosAI-v1.4.2-release.apk`（通用版，支持全部四个 ABI），或体积更小的 `ChronosAI-v1.4.2-arm64-release.apk`（仅限主流 `arm64-v8a` 手机）。Source code 是源码压缩包。首次安装时，Android 可能要求为下载文件的浏览器或文件管理器开启安装权限。
+在发布页的 Assets 下选择 `ChronosAI-v1.5.0-release.apk`（通用版，支持全部四个 ABI），或体积更小的 `ChronosAI-v1.5.0-arm64-release.apk`（仅限主流 `arm64-v8a` 手机）。Source code 是源码压缩包。首次安装时，Android 可能要求为下载文件的浏览器或文件管理器开启安装权限。
 
-公开签名版 v1.1 至 v1.4.1 可覆盖升级到 v1.4.2。建议先备份。
+公开签名版 v1.1 至 v1.4.2 可覆盖升级到 v1.5.0。建议先备份。
 
 **体验版用户**　正式版与「Chronos 体验版」使用不同包名，数据不会自动合并。若要迁移，请在体验版「设置 → 数据」导出 JSON，先备份正式版，再在正式版恢复。恢复会替换现有数据。请在核实任务、课表和提醒之前保留原应用。
 
@@ -14,6 +14,8 @@
 
 | 核验项目 | SHA-256 |
 | --- | --- |
+| v1.5.0 通用发布 APK | `cb2d68fa3c883b4915dcb3bb62f66bb605d40e3d9c83028bdb9bfc69d931236e` |
+| v1.5.0 arm64 发布 APK | `32f3dc7531cbb70d5c381906be1791777d655d91a48c045f9bbeca2e34defde8` |
 | v1.4.2 通用发布 APK | `25573f3fcc50fe5121076ca0db69fd458ed6813216afdb3ef8abfec78571f6db` |
 | v1.4.2 arm64 发布 APK | `7f617279dacc0ea39b75c0e0556ef8d35d1abb6d0a152c990186fa739d377bd9` |
 | v1.4.1 通用发布 APK | `bb7ad2a29773f92c0dc84bed1edc32dd5204f2cf419fdcc2d87f6a052506dca2` |
@@ -21,7 +23,7 @@
 | v1.4 发布 APK | `a2aca9d72176e672e240cda72ae341ded9aab9c12655cc9a3c0e4b4e3df87ef0` |
 | v1.3 发布 APK | `caa6779c463f135335abd79e359c6c953bc096468321a933d66b1c0574ccd3d7` |
 | v1.2 发布 APK | `b531a359e4a990e0500f79685c7f9b9638ef68a42cc46a3464570cef1f665411` |
-| v1.1 至 v1.4.2 发布签名证书 | `4bc38d8858a3b48a6b2e2056e5a1cdd77c39e4fcec747af5990cd1d9868ba28c` |
+| v1.1 至 v1.5.0 发布签名证书 | `4bc38d8858a3b48a6b2e2056e5a1cdd77c39e4fcec747af5990cd1d9868ba28c` |
 
 Windows 可用 `Get-FileHash .\ChronosAI-v1.4.2-release.apk` 核对文件。已安装 Android SDK Build Tools 的用户可用 `apksigner verify --print-certs ChronosAI-v1.4.2-release.apk` 核对证书。
 

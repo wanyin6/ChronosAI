@@ -222,15 +222,15 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
     }
 
     fun markItem(itemId: String, status: StudyItemStatus) {
-        reviewItem(itemId, status, null, null)
+        reviewItem(itemId, status, null)
     }
 
-    fun reviewItem(itemId: String, status: StudyItemStatus, completedCount: Int? = null, recoveryTarget: Int? = null) {
+    fun reviewItem(itemId: String, status: StudyItemStatus, completedCount: Int? = null) {
         if (_state.value.busy) return
         launchWork {
             _state.update { it.copy(busy = true, stage = "正在核对实际完成量", error = null, notice = null) }
             try {
-                val message = engine.reviewDayItem(itemId, status, completedCount, recoveryTarget).getOrThrow()
+                val message = engine.reviewDayItem(itemId, status, completedCount).getOrThrow()
                 _state.update { it.copy(notice = message) }
             } catch (error: Throwable) {
                 _state.update { it.copy(error = error.message ?: "补记失败") }

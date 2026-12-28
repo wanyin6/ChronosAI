@@ -141,22 +141,33 @@ class LearningSchoolEngine(
         val history = dao.messages(goalId).takeLast(16).joinToString("\n") { m ->
             (if (m.role == "user") "用户" else "老师") + "：" + m.content.take(1_600)
         }.takeLast(12_000)
-        val context = contextAssembler.forQuestion(goal, dao.materials(goalId), LearningAgentRole.PLANNER, text, maxChars = 3_500)
+        val config = preferences.getConfig()
+        val researched = if (config.webSearchEnabled) {
+            onStage("提取公开检索关键词")
+            val query = gateway.complete(LearningAgentRole.PLANNER, "今天是 " + LocalDate.now(),
+                "从以下对话提取一个公开知识检索词。优先查询考试官方日期、官方大纲或原始文档。仅输出检索词，严禁包含个人信息和用户原话。\n" + history.takeLast(2500),
+                maxTokens = 128).getOrNull()?.trim()?.takeIf { it.length in 2..80 && !it.contains('\n') }
+            onStage("查询公开资料与考试信息")
+            query?.let { research.research(goalId, it, 4).getOrNull() }
+        } else null
+        researched?.materials?.forEach { dao.putMaterial(it) }
+        val context = contextAssembler.forQuestion(goal, dao.materials(goalId), LearningAgentRole.PLANNER,
+            goal.title + " " + text.take(250) + " " + researched?.materials.orEmpty().joinToString(" ") { it.title.take(30) }, maxChars = 3500)
         val userPrompt = "今天是 "+LocalDate.now()+"。根据以下目标对话继续自然沟通。只有关键条件足够时才 ready=true。对需要考试日期的目标，不要凭记忆填日期，应先查询官方日期或询问用户。" +
             "若用户没有指定每天时段，不得追问具体钟点。可询问目标期限、目前水平、每周可完成量中最关键缺失的一项。" +
             "\n对话：\n" + history + "\n只输出 JSON 对象，结构为 {ready,reply,title,outcome,currentLevel,targetDate,priority,units}。" +
             "\nunits 是有先后顺序的数组，每个含 title,outcome,masteryCriteria,metric,targetCount,estimateMinutes,prerequisites,conceptMap。" +
             "\n可量化用词或练习目标，但不要把整条长期路线机械平均到每天。targetDate 为 YYYY-MM-DD 或 null，priority 为0到4的整数。每个单元 estimateMinutes 为总分钟数，targetCount 为正整数，metric 为量词，prerequisites 为序号整数数组。长期目标分阶段覆盖训练与模拟考，按基础估算足量练习。"
         onStage("老师正在梳理目标")
-        val raw = gateway.complete(LearningAgentRole.PLANNER, context.text, userPrompt, maxTokens = 2_400, onStage = onStage, onOutput = onOutput).getOrElse {
+        val raw = gateway.complete(LearningAgentRole.PLANNER, context.text, userPrompt, maxTokens = if (config.useLocalModel) 1800 else 6800, onStage = onStage, onOutput = onOutput).getOrElse {
             return Result.failure(it)
         }
         val draft = parseJsonObject<GoalCoachResponse>(raw).getOrElse {
-            val friendly = raw.trim().take(3_000).ifBlank { "模型没有返回可读内容，请重试或换一条更短的描述。" }
+            val friendly = raw.trim().substringBefore('{').take(3_000).ifBlank { "模型没有返回可读内容，请重试或换一条更短的描述。" }
             dao.putMessage(LearningMessage(goalId = goalId, turnIndex = dao.nextTurnIndex(goalId), role = "assistant", content = friendly))
             return Result.success(friendly)
         }
-        val reply = if (draft.ready) preparePlan(goal, draft, onStage).getOrElse {
+        val reply = if (draft.ready) preparePlan(goal, draft, researched, onStage).getOrElse {
             "我没能安全生成可执行的课程计划：" + (it.message ?: "请稍后再试") + "。原对话和资料仍保留，可以继续修改目标。"
         } else draft.reply.ifBlank { "还需要了解一点信息。你目前大概处于什么水平，或最希望先解决哪个困难？" }
         val latest = dao.getGoal(goalId) ?: goal
@@ -175,16 +186,12 @@ class LearningSchoolEngine(
         return Result.success(reply)
     }
 
-    private suspend fun preparePlan(goal: LearningGoal, draft: GoalCoachResponse, onStage: (String) -> Unit): Result<String> = runCatching {
+    private suspend fun preparePlan(goal: LearningGoal, draft: GoalCoachResponse, researched: LearningResearchResult?, onStage: (String) -> Unit): Result<String> = runCatching {
         require(draft.title.isNotBlank() && draft.outcome.isNotBlank()) { "目标名称和预期结果不能为空" }
         require(draft.units.size in 1..80) { "课程路线必须包含 1 至 80 个可学习单元" }
         val today = LocalDate.now()
         val target = draft.targetDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         if (target != null) require(ChronoUnit.DAYS.between(today, target) in 1..730) { "目标日期必须在明天至两年内" }
-        val query = draft.title + " " + draft.outcome + " 官方 大纲 评价标准"
-        onStage("检索公开课程和参考来源")
-        val researched = if (preferences.getConfig().webSearchEnabled) research.research(goal.id, query, 4).getOrNull() else null
-        researched?.materials?.forEach { dao.putMaterial(it) }
         val materials = dao.materials(goal.id)
         val units = draft.units.mapIndexed { index, unit ->
             require(unit.title.isNotBlank() && unit.outcome.isNotBlank()) { "第 " + (index + 1) + " 个课程单元信息不完整" }
@@ -218,7 +225,10 @@ class LearningSchoolEngine(
         val result = AdaptiveLearningPlanner.plan(goal.id, units, calendar, completion, today,
             reserved.mapValues { (_, rows) -> rows.sumOf { it.durationMinutes } })
         require(result.items.isNotEmpty()) { "当前期限下没有可安排的学习日" }
-        val note = researched?.note ?: "在设置开启联网搜索后可自动查阅公开资料。"
+        require(result.risk != "AT_RISK") {
+            "预计需要 " + result.requiredMinutes + " 分钟，期限内仅能安排 " + result.availableMinutes + " 分钟。请延长期限或缩小学习范围"
+        }
+        val note = researched?.note ?: "本轮未取得公开来源，可开启联网搜索或稍后重试。"
         val readyGoal = goal.copy(
             title = draft.title.trim().take(180), outcome = draft.outcome.trim().take(2_000),
             currentLevel = draft.currentLevel.trim().take(500), targetDate = target?.toString(),
@@ -293,6 +303,7 @@ class LearningSchoolEngine(
         require(recall.isNotBlank() && transfer.isNotBlank()) { "请回答回忆题和迁移题" }
         val goal = requireNotNull(dao.getGoal(goalId))
         val unit = requireNotNull(dao.getUnit(unitId))
+        require(recall.length <= 4000 && transfer.length <= 4000) { "每题限 4000 字，请精简后提交" }
         val lesson = parseJsonObject<LearningLesson>(unit.lessonJson).getOrThrow()
         val materials = dao.materials(goalId)
         val context = contextAssembler.forQuestion(goal, materials, LearningAgentRole.EXAMINER, unit.title + " " + unit.outcome)
@@ -304,6 +315,7 @@ class LearningSchoolEngine(
         val raw = gateway.complete(LearningAgentRole.EXAMINER, context.text, task, maxTokens = 1_200, onStage = onStage, onOutput = onOutput).getOrThrow()
         val grade = parseJsonObject<LearningGrade>(raw).getOrThrow()
         require(grade.recallScore in 0..100 && grade.transferScore in 0..100 && grade.score in 0..100 && grade.confidence in 0..100) { "考官返回的评分范围无效" }
+        require(grade.feedback.isNotBlank()) { "缺少评分反馈，请重新提交" }
         val pass = grade.score >= 75 && grade.recallScore >= 70 && grade.transferScore >= 70 && grade.confidence >= 65
         val today = LocalDate.now()
         val assessment = LearningAssessment(
@@ -338,7 +350,7 @@ class LearningSchoolEngine(
         LearningGradeResult(assessment, "$summary · "+grade.score+" 分\n"+grade.feedback)
     }
 
-    suspend fun reviewDayItem(itemId: String, status: StudyItemStatus, completedCount: Int?, recoveryTarget: Int?): Result<String> = runCatching {
+    suspend fun reviewDayItem(itemId: String, status: StudyItemStatus, completedCount: Int?): Result<String> = runCatching {
         val item = requireNotNull(dao.getDayItem(itemId))
         require(item.kind != "REVIEW" && item.status == "PLANNED") { "已进入课堂，请完成检验" }
         val done = if (status == StudyItemStatus.COMPLETED) item.targetCount else completedCount ?: 0

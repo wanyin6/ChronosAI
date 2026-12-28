@@ -42,7 +42,16 @@ class LearningMaterialWorkspace(
                 extractedPath = extracted.relativeTo(root).path.replace(File.separatorChar, '/'),
                 title = attachment.displayName,
                 mimeType = attachment.mimeType,
-                contentHash = sha256(source.readBytes()),
+                contentHash = source.inputStream().use { input ->
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val buffer = ByteArray(16384)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        digest.update(buffer, 0, n)
+                    }
+                    digest.digest().joinToString("") { "%02x".format(it) }
+                },
                 characterCount = parsed.extractedText.length,
                 chunkCount = chunks.size,
                 isImage = parsed.isImage
@@ -87,7 +96,7 @@ class LearningMaterialWorkspace(
     }
 
     private fun safeFile(relativePath: String): File {
-        require(relativePath.isNotBlank() && !relativePath.startsWith('/') && !relativePath.contains(".."))
+        require(relativePath.isNotBlank() && !relativePath.startsWith('/') && ".." !in relativePath.split('/'))
         val file = File(root, relativePath)
         require(file.canonicalPath.startsWith(root.canonicalPath + File.separator)) { "非法学习资料路径" }
         return file

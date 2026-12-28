@@ -32,12 +32,13 @@ class LearningContextAssembler(private val workspace: LearningMaterialWorkspace)
             LearningAgentRole.EXAMINER -> "只根据本轮题目和用户答案评分，不读取或改写计划。"
             LearningAgentRole.REVIEWER -> "只根据已保存的测验证据安排复习，指出证据不足。"
         }
-        val text = buildString {
+        val header = buildString {
             append("目标：").append(goal.title).append('\n')
             append("预期结果：").append(goal.outcome).append('\n')
             append("当前角色：").append(roleRules).append('\n')
-            append(LearningRetrieval.buildPromptContext(manifest, hits, maxChars))
-        }.take(maxChars)
-        LearningPromptContext(goal.id, role, text, hits)
+        }.take(maxChars / 3)
+        val body = LearningRetrieval.buildPromptContext(manifest, hits, maxChars - header.length)
+        val included = hits.filter { body.contains(it.materialId + " · " + it.title.take(100) + " · " + it.locator + "]\n" + it.excerpt.trim()) }
+        LearningPromptContext(goal.id, role, header + body, included)
     }
 }

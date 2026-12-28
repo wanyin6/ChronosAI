@@ -79,7 +79,8 @@ class AppContainer(context: Context) {
             taskDao = database.taskDao(),
             chatMessageDao = database.chatMessageDao(),
             scheduleRepository = scheduleRepository,
-            alarmScheduler = alarmScheduler
+            alarmScheduler = alarmScheduler,
+            learningWorkspace = learningMaterialWorkspace
         )
     }
 

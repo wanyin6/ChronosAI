@@ -71,6 +71,21 @@ class LearningMaterialWorkspace(
         file.readText(Charsets.UTF_8)
     }
 
+    suspend fun restoreExtracted(materialId: String, text: String): String = withContext(Dispatchers.IO) {
+        require(materialId.isNotBlank() && materialId.all { it.isLetterOrDigit() || it == '-' || it == '_' })
+        require(text.length <= 2_000_000) { "单份学习资料提取文本超过备份安全上限" }
+        val directory = File(root, "restored").apply { mkdirs() }
+        val destination = File(directory, "$materialId-${sha256(text).take(16)}.txt")
+        val temporary = File.createTempFile(".restore-", ".tmp", directory)
+        try {
+            temporary.writeText(text, Charsets.UTF_8)
+            check(temporary.renameTo(destination)) { "无法恢复学习资料文本" }
+        } finally {
+            temporary.delete()
+        }
+        destination.relativeTo(root).path.replace(File.separatorChar, '/')
+    }
+
     suspend fun deleteMaterial(relativePath: String, extractedPath: String): Boolean = withContext(Dispatchers.IO) {
         val source = safeFile(relativePath)
         val text = safeFile(extractedPath)

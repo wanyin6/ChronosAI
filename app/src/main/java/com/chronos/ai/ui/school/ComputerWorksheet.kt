@@ -68,10 +68,27 @@ internal fun worksheet(id: String, first: String, second: String): String {
         <style>body{max-width:760px;margin:6vh auto;background:#eef6f2;color:#123d38;font:18px/1.7 system-ui}
         textarea{width:100%;border:1px solid #93afa4;border-radius:12px;padding:14px;font-size:17px}
         button{background:#145a50;color:white;border:0;padding:14px 28px;border-radius:24px}</style>
-        <h1>Chronos · 课堂检验</h1><form><label>主动回忆 · ${escape(first)}
+        <h1>Chronos · 课堂检验</h1><p>草稿只保存在这台电脑的浏览器里。</p><form><label>主动回忆 · ${escape(first)}
         <textarea required maxlength="4000" rows="6" id="a"></textarea></label>
         <label>迁移应用 · ${escape(second)}<textarea required maxlength="4000" rows="9" id="b"></textarea></label>
-        <button>保存答案，传回手机</button></form><script>
+        <button>保存答案，传回手机</button> <button type="button" id="clear">清除本机草稿</button></form><script>
+        const key = 'chronos-worksheet-$id';
+        const firstAnswer = document.querySelector('#a');
+        const secondAnswer = document.querySelector('#b');
+        try {
+          const saved = JSON.parse(localStorage.getItem(key) || '{}');
+          firstAnswer.value = saved.recall || '';
+          secondAnswer.value = saved.transfer || '';
+        } catch (_) {}
+        const saveDraft = () => {
+          try { localStorage.setItem(key, JSON.stringify({recall:firstAnswer.value, transfer:secondAnswer.value})); } catch (_) {}
+        };
+        firstAnswer.addEventListener('input', saveDraft);
+        secondAnswer.addEventListener('input', saveDraft);
+        document.querySelector('#clear').onclick = () => {
+          try { localStorage.removeItem(key); } catch (_) {}
+          firstAnswer.value = ''; secondAnswer.value = '';
+        };
         document.forms[0].onsubmit = event => {
           event.preventDefault();
           const data = {id:'$id', recall:document.querySelector('#a').value, transfer:document.querySelector('#b').value};

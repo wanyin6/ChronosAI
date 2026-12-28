@@ -7,12 +7,58 @@ import com.chronos.ai.school.AdaptiveLearningPlanner
 import com.chronos.ai.school.LearningRetrieval
 import com.chronos.ai.school.LearningUnit
 import com.chronos.ai.school.streamedJsonString
+import com.chronos.ai.data.local.backup.ChronosBackupPayload
+import com.chronos.ai.data.local.backup.LearningMaterialBackup
+import com.chronos.ai.data.local.backup.LocalBackupValidation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
+import kotlinx.serialization.encodeToString
 
 class LearningSchoolTest {
+    @Test fun oldBackupRemainsReadableAndNewBackupIncludesLearningEvidence() {
+        val old = kotlinx.serialization.json.Json.decodeFromString<ChronosBackupPayload>(
+            "{\"version\":1,\"exportedAt\":1,\"courses\":[],\"tasks\":[],\"chatMessages\":[]}"
+        )
+        LocalBackupValidation.validate(old)
+        assertTrue(old.learningGoals.isEmpty())
+
+        val goal = com.chronos.ai.school.LearningGoal(id = "goal")
+        val unit = LearningUnit("unit", "goal", 1, "基础", "解释", "复述", estimateMinutes = 20)
+        val material = com.chronos.ai.school.LearningMaterial(
+            id = "material", goalId = "goal", title = "课程讲义", kind = "UPLOAD",
+            workspacePath = "restored/material.txt", extractedPath = "restored/material.txt",
+            contentHash = "hash"
+        )
+        val payload = old.copy(
+            learningGoals = listOf(goal), learningUnits = listOf(unit),
+            learningMaterials = listOf(LearningMaterialBackup(material, "只恢复提取文本"))
+        )
+        LocalBackupValidation.validate(payload)
+        val restored = kotlinx.serialization.json.Json.decodeFromString<ChronosBackupPayload>(
+            kotlinx.serialization.json.Json.encodeToString(payload)
+        )
+        assertEquals("只恢复提取文本", restored.learningMaterials.single().extractedText)
+        assertEquals("unit", restored.learningUnits.single().id)
+    }
+
+    @Test fun learningBackupRejectsOrphanedEvidenceBeforeRestore() {
+        val payload = ChronosBackupPayload(
+            learningGoals = listOf(com.chronos.ai.school.LearningGoal(id = "goal")),
+            learningUnits = listOf(LearningUnit("unit", "goal", 1, "基础", "解释", "复述", estimateMinutes = 20)),
+            learningMaterials = listOf(LearningMaterialBackup(
+                com.chronos.ai.school.LearningMaterial("m", "missing-goal", "资料", "UPLOAD", "x", "x", contentHash = "h"), "文字"
+            ))
+        )
+        try {
+            LocalBackupValidation.validate(payload)
+            throw AssertionError("orphaned material must be rejected")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message!!.contains("学习资料记录无效"))
+        }
+    }
+
     @Test fun lessonStreamExposesOnlyDecodedVisibleField() {
         val complete = """{"coreIdea":"第一行\n\u8bfe\u5802","expectedAnswer":"教师专用答案"}"""
         assertEquals("第一行\n课堂", streamedJsonString(complete, "coreIdea"))
@@ -78,5 +124,7 @@ class LearningSchoolTest {
         val html = com.chronos.ai.ui.school.worksheet("id", "</textarea><script>bad()", "a & b")
         assertTrue(html.contains("&lt;script&gt;bad()"))
         assertTrue(html.contains("a &amp; b"))
+        assertTrue(html.contains("localStorage.setItem"))
+        assertTrue(html.contains("localStorage.removeItem"))
     }
 }

@@ -1238,7 +1238,7 @@ private fun SettingsTab(
             ) {
                 Text("本地数据备份与恢复", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "导出或恢复课表、待办与聊天记录 JSON（不包含 API Key 与教务 Cookie）。",
+                    text = "备份包含课表、待办、对话、学习目标、测验记录和课程资料提取文字。JSON 未加密，请妥善保管。不包含 API Key、教务 Cookie 和资料原始附件。恢复按编号合并学习记录，不删除本机额外创建的目标。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

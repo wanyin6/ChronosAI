@@ -1,12 +1,12 @@
 # Chronos AI 使用指南
 
-[返回首页](../README.md) · [下载 v1.5.0](https://github.com/wanyin6/ChronosAI/releases/tag/v1.5.0)
+[返回首页](../README.md) · [下载 v1.5.1](https://github.com/wanyin6/ChronosAI/releases/tag/v1.5.1)
 
 ## 安装与升级
 
-在发布页的 Assets 下选择 `ChronosAI-v1.5.0-release.apk`（通用版，支持全部四个 ABI），或体积更小的 `ChronosAI-v1.5.0-arm64-release.apk`（仅限主流 `arm64-v8a` 手机）。Source code 是源码压缩包。首次安装时，Android 可能要求为下载文件的浏览器或文件管理器开启安装权限。
+在发布页的 Assets 下选择 `ChronosAI-v1.5.1-release.apk`（通用版，支持全部四个 ABI），或体积更小的 `ChronosAI-v1.5.1-arm64-release.apk`（仅限主流 `arm64-v8a` 手机）。Source code 是源码压缩包。首次安装时，Android 可能要求为下载文件的浏览器或文件管理器开启安装权限。
 
-公开签名版 v1.1 至 v1.4.2 可覆盖升级到 v1.5.0。建议先备份。
+公开签名版 v1.1 至 v1.5.0 可覆盖升级到 v1.5.1。建议先备份。
 
 **体验版用户**　正式版与「Chronos 体验版」使用不同包名，数据不会自动合并。若要迁移，请在体验版「设置 → 数据」导出 JSON，先备份正式版，再在正式版恢复。恢复会替换现有数据。请在核实任务、课表和提醒之前保留原应用。
 
@@ -14,6 +14,8 @@
 
 | 核验项目 | SHA-256 |
 | --- | --- |
+| v1.5.1 通用发布 APK | `483a99bffc02883121c5a0cc9f616f358f29ddfa0c00cf248afcbea0c6be362d` |
+| v1.5.1 arm64 发布 APK | `3c6dd7bbf5899b099cc35cb062217de13185e8a2dd815a9af63f616e6d494522` |
 | v1.5.0 通用发布 APK | `cb2d68fa3c883b4915dcb3bb62f66bb605d40e3d9c83028bdb9bfc69d931236e` |
 | v1.5.0 arm64 发布 APK | `32f3dc7531cbb70d5c381906be1791777d655d91a48c045f9bbeca2e34defde8` |
 | v1.4.2 通用发布 APK | `25573f3fcc50fe5121076ca0db69fd458ed6813216afdb3ef8abfec78571f6db` |
@@ -23,7 +25,7 @@
 | v1.4 发布 APK | `a2aca9d72176e672e240cda72ae341ded9aab9c12655cc9a3c0e4b4e3df87ef0` |
 | v1.3 发布 APK | `caa6779c463f135335abd79e359c6c953bc096468321a933d66b1c0574ccd3d7` |
 | v1.2 发布 APK | `b531a359e4a990e0500f79685c7f9b9638ef68a42cc46a3464570cef1f665411` |
-| v1.1 至 v1.5.0 发布签名证书 | `4bc38d8858a3b48a6b2e2056e5a1cdd77c39e4fcec747af5990cd1d9868ba28c` |
+| v1.1 至 v1.5.1 发布签名证书 | `4bc38d8858a3b48a6b2e2056e5a1cdd77c39e4fcec747af5990cd1d9868ba28c` |
 
 Windows 可用 `Get-FileHash .\ChronosAI-v1.4.2-release.apk` 核对文件。已安装 Android SDK Build Tools 的用户可用 `apksigner verify --print-certs ChronosAI-v1.4.2-release.apk` 核对证书。
 
@@ -63,4 +65,5 @@ Windows 可用 `Get-FileHash .\ChronosAI-v1.4.2-release.apk` 核对文件。已�
 - 脱敏依赖高置信规则和字段上下文，未带“姓名：”“地址：”“学校：”等标签或自述语境的个人信息可能漏识别；请把固定的人名、宿舍、公司等加入「设置 → 助手 → 云端服务」的自定义词条（每行或逗号分隔，最多 200 条）。开启后，外部搜索词若含已识别隐私或未知占位符，会在发往 Bing/搜狗前拒绝。
 - 脱敏不是端到端加密，也不能阻止服务商记录上下文结构、任务意图或无敏感信息的普通对话。API Key 只用于服务商鉴权，不会作为聊天内容发送；服务商返回的错误详情在脱敏开启时会隐藏，但本地仍据此判断重试、流式回退和上下文超限。请勿在聊天中输入验证码、恢复码或完整密码。
 - 本地模型需先下载。多校通用表格解析不调用 AI。使用「AI 解析粘贴文本」前请检查模型设置并去除个人信息。
-- JSON 备份包括课表、待办和聊天记录，可能含文档片段。工作区原件、模型、API Key、Cookie 不随备份导出。恢复会替换现有数据，请妥善保管备份文件。
+- JSON 备份包括课表、待办、聊天、学习目标、测验记录和课程资料提取文字。文件未加密，请妥善保管。工作区原始附件、模型、API Key 与 Cookie 不随备份导出。恢复课表、待办和聊天会替换现有记录。学习目标只在目标编号尚不存在时整组导入，已有同编号目标及其进度保持不变。旧版 JSON 备份仍可读取。
+- 电脑答题页默认在电脑本机浏览器的 localStorage 保存草稿，清除草稿按钮只删除这份本机副本。完成检验需将 HTML 导出的 JSON 手动传回手机。导出文件包含课堂题目和答案，属于明文。

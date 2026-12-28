@@ -84,7 +84,13 @@ interface LearningDao {
     @Query("SELECT * FROM learning_goals WHERE status != 'ARCHIVED' ORDER BY priority DESC, updatedAt DESC") fun observeGoals(): Flow<List<LearningGoal>>
     @Query("SELECT * FROM learning_goals WHERE id = :id") suspend fun getGoal(id: String): LearningGoal?
     @Query("SELECT * FROM learning_goals") suspend fun allGoals(): List<LearningGoal>
+    @Query("SELECT * FROM learning_messages ORDER BY createdAt") suspend fun allMessages(): List<LearningMessage>
+    @Query("SELECT * FROM learning_materials ORDER BY importedAt") suspend fun allMaterials(): List<LearningMaterial>
+    @Query("SELECT * FROM learning_units ORDER BY goalId, sequence") suspend fun allUnits(): List<LearningUnit>
+    @Query("SELECT * FROM learning_day_items ORDER BY goalId, dateIso") suspend fun allDayItems(): List<LearningDayItem>
+    @Query("SELECT * FROM learning_assessments ORDER BY createdAt") suspend fun allAssessments(): List<LearningAssessment>
     @Insert suspend fun putGoal(goal: LearningGoal)
+    @Insert suspend fun putGoals(goals: List<LearningGoal>)
     @Update suspend fun updateGoal(goal: LearningGoal)
     @Query("DELETE FROM learning_goals WHERE id = :id") suspend fun deleteGoal(id: String)
 
@@ -152,6 +158,22 @@ interface LearningDao {
             val next = units(before.goalId).firstOrNull { it.sequence == before.sequence + 1 }
             if (next?.status == "LOCKED") updateUnit(next.copy(status = "READY"))
         }
+    }
+
+    /** Restores whole missing goals and never overwrites an existing goal's progress. */
+    @Transaction suspend fun mergeBackup(
+        goals: List<LearningGoal>, messages: List<LearningMessage>, materials: List<LearningMaterial>,
+        units: List<LearningUnit>, dayItems: List<LearningDayItem>, assessments: List<LearningAssessment>
+    ) {
+        val missingGoals = goals.filter { getGoal(it.id) == null }
+        if (missingGoals.isEmpty()) return
+        val ids = missingGoals.map { it.id }.toSet()
+        putGoals(missingGoals)
+        putMessages(messages.filter { it.goalId in ids })
+        materials.filter { it.goalId in ids }.forEach { putMaterial(it) }
+        units.filter { it.goalId in ids }.forEach { insertUnit(it) }
+        putDayItems(dayItems.filter { it.goalId in ids })
+        assessments.filter { it.goalId in ids }.forEach { putAssessment(it) }
     }
 
     @Transaction suspend fun reschedule(before: List<LearningDayItem>, after: List<LearningDayItem>) {

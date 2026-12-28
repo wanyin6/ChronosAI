@@ -5,6 +5,7 @@ import com.chronos.ai.data.local.datastore.AppPreferences
 import com.chronos.ai.data.repository.DailyScheduleSnapshot
 import com.chronos.ai.data.repository.ScheduleRepository
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -87,6 +88,9 @@ class LearningSchoolEngine(
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true }
 ) {
     fun observeGoals(): Flow<List<LearningGoal>> = dao.observeGoals()
+    fun toggleSearch(scope: kotlinx.coroutines.CoroutineScope) = scope.launch {
+        preferences.setWebSearchEnabled(!preferences.getConfig().webSearchEnabled)
+    }
     fun observeConfig() = preferences.configFlow
     fun setupGuidance(config: com.chronos.ai.data.local.datastore.AppConfig): String? = gateway.setupGuidance(config)
     fun observeSnapshot(goalId: String, date: LocalDate = LocalDate.now()): Flow<LearningSchoolSnapshot> =
@@ -105,7 +109,7 @@ class LearningSchoolEngine(
         require(dao.getGoal(goalId) != null) { "学习目标不存在" }
         val imported = workspace.importMaterial(goalId, attachment)
         val material = LearningMaterial(
-            id = "upload-" + imported.contentHash.take(20), goalId = goalId, title = imported.title,
+            id = "upload-$goalId-" + imported.contentHash.take(20), goalId = goalId, title = imported.title,
             kind = MaterialKind.UPLOAD.name, workspacePath = imported.workspacePath,
             extractedPath = imported.extractedPath, mimeType = imported.mimeType,
             contentHash = imported.contentHash, characterCount = imported.characterCount,
@@ -128,17 +132,21 @@ class LearningSchoolEngine(
         if (text.isBlank()) return Result.failure(IllegalArgumentException("请先写下学习目标或回答老师的问题"))
         if (text.length > 12_000) return Result.failure(IllegalArgumentException("单条输入不超过 12,000 字。资料请作为工作区文件上传。"))
         val goal = dao.getGoal(goalId) ?: return Result.failure(IllegalArgumentException("学习目标不存在"))
-        dao.putMessage(LearningMessage(goalId = goalId, turnIndex = dao.nextTurnIndex(goalId), role = "user", content = text))
+        if (goal.status == "ACTIVE") return Result.failure(IllegalStateException("已开课，请使用调整日程或新建目标"))
+        val previous = dao.messages(goalId).lastOrNull()
+        if (previous?.role != "user" || previous.content != text) {
+            dao.putMessage(LearningMessage(goalId = goalId, turnIndex = dao.nextTurnIndex(goalId), role = "user", content = text))
+        }
         onStage("整理目标对话")
         val history = dao.messages(goalId).takeLast(16).joinToString("\n") { m ->
             (if (m.role == "user") "用户" else "老师") + "：" + m.content.take(1_600)
-        }.take(12_000)
+        }.takeLast(12_000)
         val context = contextAssembler.forQuestion(goal, dao.materials(goalId), LearningAgentRole.PLANNER, text, maxChars = 3_500)
-        val userPrompt = "根据以下目标对话继续自然沟通。只有关键条件足够时才 ready=true。对需要考试日期的目标，不要凭记忆填日期，应先查询官方日期或询问用户。" +
+        val userPrompt = "今天是 "+LocalDate.now()+"。根据以下目标对话继续自然沟通。只有关键条件足够时才 ready=true。对需要考试日期的目标，不要凭记忆填日期，应先查询官方日期或询问用户。" +
             "若用户没有指定每天时段，不得追问具体钟点。可询问目标期限、目前水平、每周可完成量中最关键缺失的一项。" +
             "\n对话：\n" + history + "\n只输出 JSON 对象，结构为 {ready,reply,title,outcome,currentLevel,targetDate,priority,units}。" +
             "\nunits 是有先后顺序的数组，每个含 title,outcome,masteryCriteria,metric,targetCount,estimateMinutes,prerequisites,conceptMap。" +
-            "\n可量化用词或练习目标，但不要把整条长期路线机械平均到每天。estimateMinutes 是总估计学习分钟。"
+            "\n可量化用词或练习目标，但不要把整条长期路线机械平均到每天。targetDate 为 YYYY-MM-DD 或 null，priority 为0到4的整数。每个单元 estimateMinutes 为总分钟数，targetCount 为正整数，metric 为量词，prerequisites 为序号整数数组。长期目标分阶段覆盖训练与模拟考，按基础估算足量练习。"
         onStage("老师正在梳理目标")
         val raw = gateway.complete(LearningAgentRole.PLANNER, context.text, userPrompt, maxTokens = 2_400, onStage = onStage, onOutput = onOutput).getOrElse {
             return Result.failure(it)
@@ -175,13 +183,9 @@ class LearningSchoolEngine(
         if (target != null) require(ChronoUnit.DAYS.between(today, target) in 1..730) { "目标日期必须在明天至两年内" }
         val query = draft.title + " " + draft.outcome + " 官方 大纲 评价标准"
         onStage("检索公开课程和参考来源")
-        val researched = research.research(goal.id, query, 4).getOrNull()
+        val researched = if (preferences.getConfig().webSearchEnabled) research.research(goal.id, query, 4).getOrNull() else null
         researched?.materials?.forEach { dao.putMaterial(it) }
         val materials = dao.materials(goal.id)
-        val context = contextAssembler.forQuestion(
-            goal.copy(title = draft.title, outcome = draft.outcome), materials,
-            LearningAgentRole.PLANNER, "" + draft.title + " " + draft.outcome, maxChars = 5_500
-        )
         val units = draft.units.mapIndexed { index, unit ->
             require(unit.title.isNotBlank() && unit.outcome.isNotBlank()) { "第 " + (index + 1) + " 个课程单元信息不完整" }
             require(unit.estimateMinutes in 5..2_400) { "单个单元预估时长无效" }
@@ -210,9 +214,11 @@ class LearningSchoolEngine(
         val completion = recent.takeIf { it.isNotEmpty() }?.let { items ->
             (items.count { it.status == StudyItemStatus.COMPLETED.name } + items.count { it.status == StudyItemStatus.PARTIAL.name } * 0.35) / items.size.toDouble()
         }
-        val result = AdaptiveLearningPlanner.plan(goal.id, units, calendar, completion, today)
+        val reserved = dao.reserved(goal.id, today.toString()).groupBy { it.dateIso }
+        val result = AdaptiveLearningPlanner.plan(goal.id, units, calendar, completion, today,
+            reserved.mapValues { (_, rows) -> rows.sumOf { it.durationMinutes } })
         require(result.items.isNotEmpty()) { "当前期限下没有可安排的学习日" }
-        val note = researched?.note ?: "公开检索未运行。"
+        val note = researched?.note ?: "在设置开启联网搜索后可自动查阅公开资料。"
         val readyGoal = goal.copy(
             title = draft.title.trim().take(180), outcome = draft.outcome.trim().take(2_000),
             currentLevel = draft.currentLevel.trim().take(500), targetDate = target?.toString(),
@@ -245,6 +251,10 @@ class LearningSchoolEngine(
         require(goal.status == GoalStatus.ACTIVE.name) { "请先确认学习路线" }
         val unit = requireNotNull(dao.getUnit(unitId)) { "课程单元不存在" }
         require(unit.status != UnitStatus.LOCKED.name) { "请先通过前面的课程和测验" }
+        val item = requireNotNull(dayItemId?.let { dao.getDayItem(it) }) { "请从日清单进入课堂" }
+        require(unit.goalId == goalId && item.unitId == unit.id && item.dateIso <= LocalDate.now().toString())
+        require(item.status in listOf("PLANNED", "IN_PROGRESS", "PARTIAL", "NEEDS_REPLAN"))
+        if (item.kind != "REVIEW") require(dao.unfinished(unitId).firstOrNull()?.id == item.id) { "请先完成该单元前一项" }
         val materials = dao.materials(goalId)
         val context = contextAssembler.forQuestion(goal, materials, LearningAgentRole.TEACHER, unit.title + " " + unit.outcome)
         // "{}" deserializes to default values. Only a complete saved lesson counts as a cache hit.
@@ -252,7 +262,9 @@ class LearningSchoolEngine(
             ?.takeIf { it.coreIdea.isNotBlank() && it.recallQuestion.isNotBlank() && it.transferQuestion.isNotBlank() }
         val lesson = cached ?: run {
             onStage("老师在工作区查找本课材料")
-            val task = "为单元「" + unit.title + "」制作一节 5–12 分钟、以学会为目标的小课。目标：" + unit.outcome + "。掌握标准：" + unit.masteryCriteria +
+            val task = "基础：" + goal.currentLevel + "。本次任务：" + item.quantifiableTarget +
+                "。此前检验次数：" + unit.attempts + "。上次反馈：" + unit.lastFeedback.take(500) +
+                "。根据反馈补漏，复习时换新情境出题，给出具体练习内容。为单元「" + unit.title + "」制作一节 按本次任务量设计、以学会为目标的小课。目标：" + unit.outcome + "。掌握标准：" + unit.masteryCriteria +
                 "。请输出严格 JSON 对象，字段 title,coreIdea,analogy,conceptMap,steps,workedExample,commonMistake,recallQuestion,transferQuestion,rubric,expectedAnswer。" +
                 "conceptMap 为 2 至 5 个短节点，steps 为 2 至 6 步。recallQuestion 检查主动回忆，transferQuestion 要求在新情境应用。" +
                 "expectedAnswer 只用于教师评分，不得显示在课件正文。若没有来源支持，明确说明这是模型解释。" +
@@ -300,106 +312,85 @@ class LearningSchoolEngine(
             passed = pass, confidence = grade.confidence, feedback = grade.feedback.take(4_000),
             evidenceJson = json.encodeToString(LearningGrade.serializer(), grade)
         )
-        dao.putAssessment(assessment)
-        val interval = if (pass) nextInterval(unit.intervalDays) else 1
-        val nextReview = today.plusDays(interval.toLong()).toString()
-        val updatedUnit = unit.copy(
-            attempts = unit.attempts + 1,
+        val item = requireNotNull(dayItemId?.let { dao.getDayItem(it) })
+        require(unit.goalId == goalId && item.unitId == unitId && item.status in listOf("IN_PROGRESS", "PARTIAL", "NEEDS_REPLAN"))
+        val mastered = pass && dao.unfinished(unitId).none { it.id != item.id }
+        val interval = if (mastered) nextInterval(unit.intervalDays) else 0
+        val due = if (mastered) today.plusDays(interval.toLong()).toString() else null
+        val updated = unit.copy(
+            lessonJson = "{}", attempts = unit.attempts + 1,
             consecutivePasses = if (pass) unit.consecutivePasses + 1 else 0,
-            masteryScore = grade.score,
-            intervalDays = interval,
-            nextReviewDate = nextReview,
-            lastStudiedDate = today.toString(),
-            lastFeedback = grade.feedback.take(4_000),
-            status = if (pass) UnitStatus.MASTERED.name else UnitStatus.NEEDS_REVIEW.name,
+            masteryScore = grade.score, intervalDays = interval, nextReviewDate = due,
+            lastStudiedDate = today.toString(), lastFeedback = grade.feedback.take(4000),
+            status = when { mastered -> "MASTERED"; pass -> "READY"; else -> "NEEDS_REVIEW" },
             updatedAt = System.currentTimeMillis()
         )
-        dao.updateUnit(updatedUnit)
-        dayItemId?.let { id -> dao.dayItems(goalId, today.toString(), today.toString()).firstOrNull { it.id == id }?.let { item ->
-            dao.updateDayItem(item.copy(status = if (pass) StudyItemStatus.COMPLETED.name else StudyItemStatus.PARTIAL.name, updatedAt = System.currentTimeMillis()))
-        } }
-        if (pass) {
-            val next = dao.units(goalId).firstOrNull { it.sequence == unit.sequence + 1 }
-            if (next != null && next.status == UnitStatus.LOCKED.name) dao.updateUnit(next.copy(status = UnitStatus.READY.name, updatedAt = System.currentTimeMillis()))
+        val review = due?.let {
+            LearningDayItem(goalId = goalId, unitId = unitId, dateIso = it, durationMinutes = 8,
+                kind = "REVIEW", quantifiableTarget = "回忆核心概念，完成 1 道新情境应用题")
         }
-        // Re-assessment may move the next review, but never creates a second review for the same lesson/day.
-        val existingReview = dao.reviewItem(goalId, unitId, nextReview)
-        val review = (existingReview ?: LearningDayItem(goalId = goalId, unitId = unitId, dateIso = nextReview, durationMinutes = 8, kind = "REVIEW")).copy(
-            durationMinutes = 8,
-            quantifiableTarget = "8 分钟主动回忆「" + unit.title + "」并完成 1 道迁移题",
-            rationale = if (pass) "根据本次通过结果安排间隔复习" else "本次仍有薄弱点，安排短时补漏",
-            updatedAt = System.currentTimeMillis()
-        )
-        dao.putDayItems(listOf(review))
-        val nextMessage = if (pass) "通过了这次回忆与迁移检验，已解锁下一单元。" +
-            "系统会在 " + nextReview + " 安排一次 8 分钟间隔复习。" +
-            "\n评分 " + grade.score + "/100（置信度 " + grade.confidence + "）。" + grade.feedback
-        else "这次还没达到掌握标准，已保留作答，不会把它记成学会。" +
-            "\n评分 " + grade.score + "/100。主要缺口：" + grade.missingSkills.joinToString("、").ifBlank { "迁移应用" } +
-            "。建议：" + grade.recommendedPractice + "\n" + grade.feedback
-        LearningGradeResult(assessment, nextMessage)
+        dao.recordGrade(item, unit, updated, assessment, review)
+        val summary = when {
+            mastered -> "本单元通过，下次复习 $due"
+            pass -> "本次通过，继续完成该单元剩余练习"
+            else -> "需要补漏：" + grade.missingSkills.joinToString("、") + "\n" + grade.recommendedPractice
+        }
+        LearningGradeResult(assessment, "$summary · "+grade.score+" 分\n"+grade.feedback)
     }
 
-    suspend fun updateDayItemStatus(itemId: String, status: StudyItemStatus): Result<Unit> = runCatching {
-        val item = requireNotNull(dao.getDayItem(itemId)) { "学习项不存在" }
-        dao.updateDayItem(item.copy(status = status.name, updatedAt = System.currentTimeMillis()))
+    suspend fun reviewDayItem(itemId: String, status: StudyItemStatus, completedCount: Int?, recoveryTarget: Int?): Result<String> = runCatching {
+        val item = requireNotNull(dao.getDayItem(itemId))
+        require(item.kind != "REVIEW" && item.status == "PLANNED") { "已进入课堂，请完成检验" }
+        val done = if (status == StudyItemStatus.COMPLETED) item.targetCount else completedCount ?: 0
+        require(done in 0..item.targetCount)
+        val remaining = item.targetCount - done
+        val unit = requireNotNull(dao.getUnit(item.unitId))
+        val target = when {
+            status == StudyItemStatus.COMPLETED -> "已补记练习，完成回忆与迁移检验"
+            remaining > 0 -> "补上 $remaining " + unit.metric + "，完成检验"
+            else -> item.quantifiableTarget
+        }
+        val corrected = item.copy(completedCount = done, reviewedAt = System.currentTimeMillis(),
+            quantifiableTarget = target, status = "NEEDS_REPLAN",
+            durationMinutes = if (status == StudyItemStatus.COMPLETED) 5 else
+                (item.durationMinutes * remaining / item.targetCount.coerceAtLeast(1)).coerceAtLeast(5))
+        reflow(item.goalId, item, corrected)
     }
 
-    /** Corrects execution history only. It is never treated as evidence of mastery. */
-    suspend fun reviewDayItem(
-        itemId: String, status: StudyItemStatus, completedCount: Int? = null,
-        targetCountForRecovery: Int? = null, onStage: (String) -> Unit = {}
-    ): Result<String> = runCatching {
-        val item = requireNotNull(dao.getDayItem(itemId)) { "学习项不存在" }
-        require(item.kind != "REVIEW") { "复习项请直接完成一次课堂检验，不能手动补记掌握" }
-        require(item.status != StudyItemStatus.CANCELLED.name) { "该学习项已经取消" }
-        val done = completedCount?.let {
-            require(it in 0..100_000) { "实际完成数量无效" }
-            it
+    suspend fun reflow(goalId: String, original: LearningDayItem? = null, correction: LearningDayItem? = null): String {
+        val today = LocalDate.now()
+        val goal = requireNotNull(dao.getGoal(goalId))
+        val all = dao.dayItems(goalId, "", "9999-12-31")
+        val order = dao.units(goalId).associate { it.id to it.sequence }
+        val movable = all.filter { it.kind != "REVIEW" && it.status in listOf("PLANNED", "NEEDS_REPLAN") }
+            .sortedWith(compareBy({ order[it.unitId] }, { it.dateIso }))
+        if (original != null) require(original in movable)
+        val fixed = all.minus(movable.toSet()) + dao.reserved(goalId, today.toString())
+        val history = all.filter { it.dateIso < today.toString() && it.dateIso >= today.minusDays(14).toString() }
+        val rate = history.takeIf { it.isNotEmpty() }?.let { rows -> rows.count { it.status == "COMPLETED" }.toDouble() / rows.size }
+        val due = goal.targetDate?.let(LocalDate::parse) ?: today.plusDays(60)
+        val changes = mutableListOf<LearningDayItem>()
+        var cursor = today
+        while (changes.size < movable.size && cursor <= due) {
+            val end = minOf(cursor.plusDays(29), due)
+            for (day in schedule.getScheduleAndTasksInRange(cursor.toString(), end.toString())) {
+                var free = AdaptiveLearningPlanner.capacity(day, rate).effortMinutes - fixed.filter { it.dateIso == day.date }.sumOf { it.durationMinutes }
+                while (changes.size < movable.size) {
+                    val old = movable[changes.size]
+                    val row = if (old == original) requireNotNull(correction) else old
+                    if (row.durationMinutes > free || (row == correction && row.completedCount == 0 && day.date == today.toString())) break
+                    changes += row.copy(dateIso = day.date)
+                    free -= row.durationMinutes
+                }
+            }
+            cursor = end.plusDays(1)
         }
-        if (status == StudyItemStatus.COMPLETED) require(done == null || done >= item.targetCount) { "全部完成时数量不能小于当天安排的量" }
-        if (status == StudyItemStatus.PARTIAL) require(done != null) { "请填写实际完成了多少" }
-        val now = System.currentTimeMillis()
-        val updated = item.copy(
-            status = status.name, completedCount = if (status == StudyItemStatus.COMPLETED) item.targetCount else done,
-            reviewedAt = now, updatedAt = now
-        )
-        dao.updateDayItem(updated)
-        if (status != StudyItemStatus.PARTIAL || done == null) return@runCatching when (status) {
-            StudyItemStatus.COMPLETED -> "已补记完成。它只修正今天的执行记录，是否掌握仍由课堂检验决定。"
-            else -> "已更新今天的学习安排。"
+        if (changes.size != movable.size) {
+            if (original != null) dao.reschedule(listOf(original), listOf(requireNotNull(correction)))
+            return "期限内容量不足，保留原日期。可先完成逾期项。"
         }
-        val remainingCount = (item.targetCount - done).coerceAtLeast(0)
-        val remainingMinutes = if (item.targetCount > 0 && item.durationMinutes > 0) {
-            ((item.durationMinutes.toLong() * remainingCount + item.targetCount - 1) / item.targetCount).toInt().coerceIn(1, item.durationMinutes)
-        } else item.durationMinutes
-        targetCountForRecovery?.coerceIn(1, 90)
-        val date = LocalDate.now()
-        val unit = dao.getUnit(item.unitId)
-        val calendar = schedule.getScheduleAndTasksInRange(date.toString(), date.plusDays(14).toString())
-        val savedToday = dao.dayItems(item.goalId, date.toString(), date.toString()).filter { it.id != item.id && it.status in setOf(StudyItemStatus.PLANNED.name, StudyItemStatus.IN_PROGRESS.name) }.sumOf { it.durationMinutes }
-        var left = remainingMinutes
-        var plannedDate: String? = null
-        for (day in calendar) {
-            val d = runCatching { LocalDate.parse(day.date) }.getOrNull() ?: continue
-            if (d.isBefore(date)) continue
-            val capacity = AdaptiveLearningPlanner.capacity(day).effortMinutes - if (d == date) savedToday else 0
-            if (capacity <= 0) continue
-            val piece = minOf(capacity, left)
-            val count = if (remainingCount > 0) ((remainingCount.toLong() * piece + remainingMinutes - 1) / remainingMinutes).toInt().coerceIn(1, remainingCount) else 0
-            dao.putDayItems(listOf(LearningDayItem(
-                goalId = item.goalId, unitId = item.unitId, dateIso = d.toString(), durationMinutes = piece,
-                quantifiableTarget = "补上「" + (unit?.title ?: "本节") + "」剩余的 " + count.coerceAtLeast(1) + " " + (unit?.metric.orEmpty().ifBlank { "项练习" }) +
-                    "，并通过一次检验", targetCount = count, kind = "RECOVERY",
-                rationale = "你今天实际完成了 " + done + "/" + item.targetCount + "，仅把剩余量安排到有空余容量的最早日期；不重复计算已完成部分。"
-            )))
-            if (plannedDate == null) plannedDate = d.toString()
-            left -= piece
-            if (left <= 0) break
-        }
-        if (left > 0) dao.updateDayItem(updated.copy(status = StudyItemStatus.NEEDS_REPLAN.name))
-        val whenText = plannedDate?.let { "剩余部分已排到 $it，不会挤占当天已经排好的学习量。" } ?: "未来两周没有足够空余容量，已标记为需要重排。"
-        "已记录今天完成 " + done + "/" + item.targetCount + "。" + whenText + "掌握程度仍由后续检验判断。"
+        dao.reschedule(movable, changes)
+        return "已按课表和待办调整 " + changes.size + " 项，补记后仍需通过检验。"
     }
 
     private fun nextInterval(previous: Int): Int = LearningReviewSchedule.nextInterval(previous)

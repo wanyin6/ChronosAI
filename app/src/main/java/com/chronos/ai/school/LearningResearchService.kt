@@ -22,7 +22,10 @@ class LearningResearchService(
         .connectTimeout(5, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
 ) {
-    suspend fun research(goalId: String, query: String, limit: Int = 4): Result<LearningResearchResult> {
+    suspend fun research(goalId: String, query: String, limit: Int = 4): Result<LearningResearchResult> =
+        withContext(Dispatchers.IO) { researchOnIo(goalId, query, limit) }
+
+    private suspend fun researchOnIo(goalId: String, query: String, limit: Int): Result<LearningResearchResult> {
         val cleanQuery = query.replace(Regex("[\\p{Cc}]"), " ").trim().take(240)
         if (cleanQuery.isBlank()) return Result.failure(IllegalArgumentException("研究主题不能为空"))
         val found = search.search(cleanQuery, limit.coerceIn(1, 6)).getOrElse {
@@ -32,11 +35,12 @@ class LearningResearchService(
         for (item in found.take(limit.coerceIn(1, 6))) {
             coroutineContext.ensureActive()
             val parsed = parsePublicHttps(item.url) ?: continue
-            val fetched = fetchText(parsed)
+            val fetched = runCatching { fetchText(parsed) }.getOrNull()
+            coroutineContext.ensureActive()
             val body = fetched?.first ?: item.snippet.take(2_000)
             if (body.isBlank()) continue
             val trusted = isOfficialHost(parsed.host)
-            val id = "web-" + sha256(parsed.toString()).take(20)
+            val id = "web-" + sha256(goalId + parsed.toString()).take(20)
             val snapshot = workspace.storePublicSnapshot(goalId, id, item.title, parsed.toString(), parsed.host, body)
             saved += LearningMaterial(
                 id = id, goalId = goalId, title = snapshot.title, kind = MaterialKind.PUBLIC_WEB.name,

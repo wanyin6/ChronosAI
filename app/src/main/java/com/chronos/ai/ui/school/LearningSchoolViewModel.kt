@@ -13,6 +13,7 @@ import com.chronos.ai.school.StudyItemStatus
 import com.chronos.ai.school.streamedJsonString
 import com.chronos.ai.data.local.datastore.AppConfig
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +45,8 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
     private var snapshotJob: Job? = null
     private var workJob: Job? = null
 
+    private var initialSelection = true
+
     init {
         viewModelScope.launch {
             engine.observeConfig().collectLatest { config ->
@@ -53,18 +56,30 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
         viewModelScope.launch {
             engine.observeGoals().collectLatest { goals ->
                 _state.update { it.copy(goals = goals) }
-                if (_state.value.selectedGoalId == null && goals.isNotEmpty()) selectGoal(goals.first().id)
+                if (initialSelection && !_state.value.busy) selectGoal(goals.firstOrNull()?.id)
+                initialSelection = false
             }
         }
     }
 
     fun selectGoal(id: String?) {
         if (_state.value.selectedGoalId == id && id != null) return
-        workJob?.cancel()
+        if (_state.value.busy) return
+        bindGoal(id)
+    }
+
+    private fun bindGoal(id: String?) {
         snapshotJob?.cancel()
-        _state.update { it.copy(selectedGoalId = id, snapshot = LearningSchoolSnapshot(), lesson = null, lastGrade = null, error = null, busy = false, stage = "", notice = null) }
+        _state.update { it.copy(selectedGoalId = id, snapshot = LearningSchoolSnapshot(), lesson = null, lastGrade = null, error = null, notice = null) }
         if (id != null) snapshotJob = viewModelScope.launch {
-            engine.observeSnapshot(id).collectLatest { snap -> _state.update { it.copy(snapshot = snap) } }
+            kotlinx.coroutines.flow.flow {
+                while (true) {
+                    emit(LocalDate.now())
+                    kotlinx.coroutines.delay(30_000)
+                }
+            }.distinctUntilChanged().collectLatest { date ->
+                engine.observeSnapshot(id, date).collectLatest { snap -> _state.update { it.copy(snapshot = snap) } }
+            }
         }
     }
 
@@ -77,7 +92,7 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
                 var id = _state.value.selectedGoalId
                 if (id == null) {
                     id = engine.createDraft().id
-                    selectGoal(id)
+                    bindGoal(id)
                 }
                 engine.sendMessage(
                     id, text,
@@ -105,7 +120,7 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
                 var id = _state.value.selectedGoalId
                 if (id == null) {
                     id = engine.createDraft().id
-                    selectGoal(id)
+                    bindGoal(id)
                 }
                 engine.addMaterial(id, attachment).onFailure { error ->
                     _state.update { it.copy(error = error.message ?: "添加资料失败") }
@@ -130,6 +145,13 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
             } finally { _state.update { it.copy(busy = false, stage = "") } }
         }
     }
+
+    fun adjust() = runWithStage("重新计算每天的学习量") { id ->
+        val message = engine.reflow(id)
+        _state.update { it.copy(notice = message) }
+    }
+
+    fun toggleSearch() = engine.toggleSearch(viewModelScope)
 
     fun confirmPlan() = runWithStage("启动课程") { id -> engine.confirmGoal(id).getOrThrow() }
 
@@ -239,7 +261,11 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
     }
 
     private fun launchWork(block: suspend () -> Unit) {
-        workJob = viewModelScope.launch { block() }
+        if (workJob?.isCompleted == false) return
+        workJob = viewModelScope.launch {
+            _state.update { it.copy(streamPreview = "", streamedCharacters = 0, notice = null) }
+            block()
+        }
     }
 
     class Factory(private val engine: LearningSchoolEngine) : ViewModelProvider.Factory {

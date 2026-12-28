@@ -1,6 +1,14 @@
 package com.chronos.ai.ui.school
 
 import android.net.Uri
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.key
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Slider
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.text.selection.SelectionContainer
 import android.content.Context
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -74,20 +82,40 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var composer by rememberSaveable { mutableStateOf("") }
-    var recall by rememberSaveable { mutableStateOf("") }
-    var transfer by rememberSaveable { mutableStateOf("") }
-    var confidence by rememberSaveable { mutableIntStateOf(70) }
+    val active = state.lesson
+    var recall by rememberSaveable(active) { mutableStateOf("") }
+    var transfer by rememberSaveable(active) { mutableStateOf("") }
+    var confidence by rememberSaveable(active) { mutableIntStateOf(70) }
     var partialItem by remember { mutableStateOf<LearningDayItem?>(null) }
     var partialCount by rememberSaveable { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         viewModel.addMaterial(chatAttachment(context, uri))
     }
+    BackHandler(enabled = active != null && !state.busy) { viewModel.closeLesson() }
     Scaffold(topBar = { TopAppBar(title = { Text("AI 学校", fontWeight = FontWeight.Bold) }, actions = {
-        IconButton(onClick = { picker.launch(arrayOf("*/*")) }) { Icon(Icons.Default.AttachFile, "上传资料") }
+        if (active != null) TextButton(onClick = viewModel::closeLesson, enabled = !state.busy) { Text("返回") }
+        else IconButton(enabled = !state.busy, onClick = { picker.launch(arrayOf("*/*")) }) { Icon(Icons.Default.AttachFile, "上传资料") }
     }) }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
-            item { Horizon("LEARN WITH CHRONOS", if (state.goals.isEmpty()) "把想学的事，变成今天能完成的一小步" else "今天只需要完成下一步", "目标由你描述，路线、课程、检验和复习由系统一起维护。任务不固定到某个钟点，完成当天的量就算前进。") }
+            if (state.busy) item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(20.dp))
+                    Text(state.stage + " · " + state.streamedCharacters + " 字", Modifier.weight(1f).padding(10.dp))
+                    TextButton(onClick = viewModel::cancelCurrent) { Text("停止") }
+                }
+                if (state.streamPreview.isNotBlank()) Text(state.streamPreview)
+            }
+            state.error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
+            state.notice?.let { message -> item { Text(message) } }
+            state.lastGrade?.let { grade -> item { GradeCard(grade.nextMessage) } }
+            if (active != null) {
+                item {
+                    LessonCard(active, recall, transfer, confidence, !state.busy, { recall = it }, { transfer = it },
+                        { confidence = it }, { viewModel.submitAnswers(recall, transfer, confidence) })
+                }
+                return@LazyColumn
+            }
             state.setupGuidance?.let { hint ->
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
@@ -98,39 +126,64 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
                     }
                 }
             }
-            if (state.goals.isEmpty()) item { EmptyGoalCard({ composer = "我想学会一项技能，帮我从目标开始规划" }, onSetup) }
-            else {
-                item { GoalPicker(state.goals, state.selectedGoalId, viewModel::selectGoal) }
-                val goal = state.goals.firstOrNull { it.id == state.selectedGoalId }
-                if (goal != null) {
-                    item { GoalStatusCard(goal, state.snapshot.units.size, viewModel::confirmPlan) }
-                    if (state.snapshot.todayItems.isNotEmpty()) item {
-                        TodayLearningCard(
-                            state.snapshot.todayItems,
-                            { id -> state.snapshot.units.firstOrNull { it.id == id }?.title ?: "学习单元" },
-                            viewModel::startLesson,
-                            viewModel::markItem,
-                            { item -> partialItem = item; partialCount = "" }
-                        )
-                    }
-                    item { MaterialCard(state.snapshot.materials.size, state.snapshot.materials.map { it.title }) }
-                    item { ConversationCard(state.snapshot.messages) }
+            val goal = state.goals.firstOrNull { it.id == state.selectedGoalId }
+            if (state.goals.isNotEmpty()) item {
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    TextButton(viewModel::startAnotherGoal, enabled = !state.busy) { Text("＋ 新目标") }
+                    GoalPicker(state.goals, state.selectedGoalId, viewModel::selectGoal)
                 }
             }
-            state.lastGrade?.let { grade -> item { GradeCard(grade.nextMessage) } }
-            state.lesson?.let { lesson -> item {
-                LessonCard(lesson, recall, transfer, confidence, !state.busy, { recall = it }, { transfer = it }, { confidence = it }, { viewModel.submitAnswers(recall, transfer, confidence) })
-            } }
-            if (state.busy && state.streamPreview.isNotBlank()) item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("课堂正在生成", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(state.streamPreview, style = MaterialTheme.typography.bodyLarge)
+            if (goal?.status != "ACTIVE") {
+                if (state.snapshot.messages.isEmpty()) item {
+                    Text("你想学会什么？", style = MaterialTheme.typography.headlineMedium)
+                    Text("比如，下一次四级我想考到 550 分，听力最弱。")
+                }
+                item { ConversationCard(state.snapshot.messages) }
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("自动搜索公开资料 · 全局联网", Modifier.weight(1f))
+                        Switch(state.config.webSearchEnabled, { viewModel.toggleSearch() }, enabled = !state.busy)
+                    }
+                    Composer(composer, state.busy, state.stage, state.streamedCharacters, { composer = it },
+                        { viewModel.sendMessage(composer); composer = "" }, { picker.launch(arrayOf("*/*")) })
+                    if (state.error != null) state.snapshot.messages.lastOrNull { it.role == "user" }?.let { last ->
+                        TextButton({ composer = last.content }) { Text("重新编辑上条消息") }
                     }
                 }
             }
-            item { Composer(composer, state.busy, state.stage, state.streamedCharacters, { composer = it }, { viewModel.sendMessage(composer); composer = "" }, { picker.launch(arrayOf("*/*")) }) }
-            state.error?.let { error -> item { Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) { Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) { Text(error, Modifier.weight(1f), color = MaterialTheme.colorScheme.onErrorContainer); TextButton(viewModel::clearError) { Text("知道了") } } } } }
+            if (goal != null) {
+                val units = state.snapshot.units
+                if (goal.status == "ACTIVE") item {
+                    Text(goal.title, style = MaterialTheme.typography.headlineSmall)
+                    val passed = units.count { it.status == "MASTERED" }
+                    LinearProgressIndicator({ passed.toFloat() / units.size.coerceAtLeast(1) }, Modifier.fillMaxWidth())
+                    Text("已掌握 $passed / " + units.size + " 个单元")
+                    val rows = state.snapshot.todayItems.sortedByDescending { it.kind == "REVIEW" }
+                    if (rows.isEmpty()) Text("今天暂无任务，可在下方查看路线。")
+                    else TodayLearningCard(rows, { id -> units.firstOrNull { it.id == id }?.title ?: "学习单元" },
+                        viewModel::startLesson, viewModel::markItem, { partialItem = it; partialCount = "" })
+                    TextButton(viewModel::adjust, enabled = !state.busy) { Text("按最新课表调整日程") }
+                }
+                item { GoalStatusCard(goal, units.size, viewModel::confirmPlan) }
+                if (units.isNotEmpty()) item {
+                    var expanded by rememberSaveable(goal.id) { mutableStateOf(false) }
+                    TextButton({ expanded = !expanded }) { Text(if (expanded) "收起路线" else "查看全部单元") }
+                    if (expanded) units.forEach { unit ->
+                        Text(unit.title, fontWeight = FontWeight.Bold)
+                        Text(unit.outcome + " · " + unit.estimateMinutes + " 分钟")
+                        unit.nextReviewDate?.let { Text("复习 $it") }
+                    }
+                }
+                item {
+                    Text("课程资料 · 本机保存，按需提取相关片段", style = MaterialTheme.typography.titleSmall)
+                    state.snapshot.materials.forEach { material ->
+                        Text(material.title, fontWeight = FontWeight.Bold)
+                        Text(material.note, style = MaterialTheme.typography.bodySmall)
+                        if (material.sourceUrl.isNotBlank()) SelectionContainer { Text(material.sourceUrl) }
+                        TextButton({ viewModel.removeMaterial(material.id) }, enabled = !state.busy) { Text("移除此资料") }
+                    }
+                }
+            }
         }
     }
     partialItem?.let { item ->
@@ -161,18 +214,8 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
     }
 }
 
-@Composable private fun EmptyGoalCard(onStart: () -> Unit, onSetup: () -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) { Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Icon(Icons.Default.AutoStories, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
-        Text("先说清楚你想学会什么", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("例如“我想在下一次四级考试前考得不错”或“我想学会用 Python 做数据分析”。系统会继续追问关键条件，不会先让你填复杂表格。")
-        Button(onClick = onStart) { Icon(Icons.Default.Add, null); Spacer(Modifier.size(6.dp)); Text("开始描述目标") }
-        TextButton(onClick = onSetup) { Text("配置模型") }
-    } }
-}
-
 @Composable private fun GoalPicker(goals: List<LearningGoal>, selected: String?, onSelect: (String) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) { goals.take(4).forEach { goal -> FilterChip(goal.id == selected, { onSelect(goal.id) }, label = { Text(goal.title.ifBlank { "未命名目标" }.take(12), maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) { goals.forEach { goal -> FilterChip(goal.id == selected, { onSelect(goal.id) }, label = { Text(goal.title.ifBlank { "未命名目标" }.take(12), maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
 }
 
 @Composable private fun GoalStatusCard(goal: LearningGoal, unitCount: Int, onConfirm: () -> Unit) {
@@ -206,10 +249,10 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
 @Composable private fun LearningDayRow(item: LearningDayItem, unitTitle: (String) -> String, onStart: (String) -> Unit, onMark: (String, StudyItemStatus) -> Unit, onPartial: (LearningDayItem) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { Text(unitTitle(item.unitId), fontWeight = FontWeight.Medium); Text(item.quantifiableTarget.ifBlank { "完成本节并通过检验" }, style = MaterialTheme.typography.bodySmall); Text(item.durationMinutes.toString() + " 分钟 · " + item.kind, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            when (item.status) { StudyItemStatus.COMPLETED.name -> Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary); StudyItemStatus.PARTIAL.name -> Text("补漏", color = MaterialTheme.colorScheme.error); else -> IconButton(onClick = { onStart(item.id) }) { Icon(Icons.Default.PlayArrow, "开始") } }
+            Column(Modifier.weight(1f)) { Text(unitTitle(item.unitId), fontWeight = FontWeight.Medium); Text(item.quantifiableTarget.ifBlank { "完成本节并通过检验" }, style = MaterialTheme.typography.bodySmall); Text(item.durationMinutes.toString() + " 分钟 · " + (if (item.kind == "REVIEW") "复习" else item.dateIso), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            when (item.status) { StudyItemStatus.COMPLETED.name -> Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary); StudyItemStatus.PARTIAL.name -> TextButton({ onStart(item.id) }) { Text("补漏") }; else -> IconButton(onClick = { onStart(item.id) }) { Icon(Icons.Default.PlayArrow, "开始") } }
         }
-        if (item.status in setOf(StudyItemStatus.PLANNED.name, StudyItemStatus.IN_PROGRESS.name)) {
+        if (item.kind != "REVIEW" && item.status == "PLANNED") {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { onMark(item.id, StudyItemStatus.COMPLETED) }) { Text("我已做完") }
                 if (item.targetCount > 0) TextButton(onClick = { onPartial(item) }) { Text("只做了一部分") }
@@ -217,14 +260,6 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
             }
         }
     }
-}
-
-@Composable private fun MaterialCard(count: Int, titles: List<String>) {
-    Card { Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.size(8.dp)); Text("本地课程工作区", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); Spacer(Modifier.weight(1f)); Text(count.toString() + " 份") }
-        Text("资料保存在手机应用目录，课堂按问题检索少量摘录。整份文件不会进入聊天历史。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        titles.take(4).forEach { Text("· " + it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-    } }
 }
 
 @Composable private fun ConversationCard(messages: List<com.chronos.ai.school.LearningMessage>) {
@@ -235,12 +270,29 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
 @Composable private fun LessonCard(lesson: LearningLessonResult, recall: String, transfer: String, confidence: Int, enabled: Boolean, onRecall: (String) -> Unit, onTransfer: (String) -> Unit, onConfidence: (Int) -> Unit, onSubmit: () -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) { Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.AutoStories, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.size(8.dp)); Text(lesson.lesson.title.ifBlank { lesson.unit.title }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
-        Text(lesson.lesson.coreIdea, style = MaterialTheme.typography.bodyLarge)
-        if (lesson.lesson.analogy.isNotBlank()) Text("打个比方：" + lesson.lesson.analogy)
-        if (lesson.lesson.conceptMap.isNotEmpty()) { Text("概念地图", fontWeight = FontWeight.Bold); Text(lesson.lesson.conceptMap.joinToString("  →  ")) }
-        lesson.lesson.steps.forEachIndexed { index, step -> Text((index + 1).toString() + ". " + step) }
-        if (lesson.lesson.workedExample.isNotBlank()) Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = .8f)) { Text(lesson.lesson.workedExample, Modifier.padding(12.dp)) }
-        if (lesson.lesson.commonMistake.isNotBlank()) Text("容易错在：" + lesson.lesson.commonMistake, color = MaterialTheme.colorScheme.error)
+        var page by rememberSaveable(lesson.dayItemId) { mutableIntStateOf(0) }
+        val content = lesson.lesson
+        val pages = listOf(content.coreIdea, content.analogy) + content.steps + listOf(content.workedExample, content.commonMistake)
+        val slides = pages.filter(String::isNotBlank)
+        LinearProgressIndicator({ (page + 1f) / (slides.size + 1) }, Modifier.fillMaxWidth())
+        if (page < slides.size) {
+            Text("讲解 " + (page + 1) + " / " + slides.size)
+            SelectionContainer { Text(slides[page], style = MaterialTheme.typography.titleLarge) }
+            content.conceptMap.take(5).forEachIndexed { index, node ->
+                if (index > 0) Text("↓", Modifier.align(Alignment.CenterHorizontally))
+                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+                    color = if (index == page) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surface) {
+                    Text(node, Modifier.padding(12.dp))
+                }
+            }
+            Row {
+                TextButton({ page-- }, enabled = page > 0) { Text("上一步") }
+                Button({ page++ }) { Text(if (page == slides.lastIndex) "合上讲义，开始检验" else "下一步") }
+            }
+            return@Column
+        }
+        TextButton({ page = 0 }) { Text("回看讲义") }
+        ComputerWorksheet(lesson, enabled, onRecall, onTransfer)
         if (lesson.lesson.sources.isNotEmpty()) {
             HorizontalDivider()
             Text("这节课参考了", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
@@ -252,7 +304,8 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
         OutlinedTextField(recall, onRecall, Modifier.fillMaxWidth(), enabled = enabled, label = { Text("主动回忆") }, minLines = 2)
         Text(lesson.lesson.transferQuestion); OutlinedTextField(transfer, onTransfer, Modifier.fillMaxWidth(), enabled = enabled, label = { Text("迁移应用") }, minLines = 2)
         Text("你对这次掌握程度的自评：" + confidence + "%"); LinearProgressIndicator({ confidence / 100f }, Modifier.fillMaxWidth())
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedButton(enabled = enabled && confidence > 10, onClick = { onConfidence((confidence - 10).coerceAtLeast(0)) }) { Text("低一些") }; OutlinedButton(enabled = enabled && confidence < 100, onClick = { onConfidence((confidence + 10).coerceAtMost(100)) }) { Text("高一些") }; Button(enabled = enabled && recall.isNotBlank() && transfer.isNotBlank(), onClick = onSubmit) { Text("提交检验") } }
+        Slider(confidence.toFloat(), { onConfidence(it.toInt()) }, valueRange = 0f..100f)
+        Button(enabled = enabled && recall.isNotBlank() && transfer.isNotBlank(), onClick = onSubmit) { Text("提交检验") }
     } }
 }
 

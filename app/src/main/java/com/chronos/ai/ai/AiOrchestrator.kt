@@ -1007,7 +1007,7 @@ class AiOrchestrator(
         tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
         exchange: PrivacyExchange,
         maxTokens: Int? = null,
-        onStreamText: (String) -> Unit = {}
+        onStreamText: (String) -> Unit = { _streamingContent.value = it }
     ): Result<LlmCallOutcome> = withContext(Dispatchers.IO) {
         val url = OpenAiClientFactory.resolveChatCompletionsUrl(requireSecureCloudUrl(config.apiBaseUrl))
         val outboundMessages = if (exchange.redactor.enabled) messages.map(exchange::redactOutbound) else messages
@@ -1068,7 +1068,6 @@ class AiOrchestrator(
                         if (!pendingVisibleText && !force) return
                         if (force || now - lastVisibleUpdateAt >= 32L) {
                             val visible = exchange.visibleStream(accumulator.textSnapshot(), flush = force)
-                            _streamingContent.value = visible
                             onStreamText(visible)
                             lastVisibleUpdateAt = now
                             pendingVisibleText = false
@@ -1086,7 +1085,7 @@ class AiOrchestrator(
                                 publishVisible()
                             }
                             if (accumulator.reasoningLength() > 0 && accumulator.textSnapshot().isBlank()) {
-                                _streamingContent.value = "正在思考推理过程…"
+                                onStreamText("正在思考推理过程…")
                             }
                         } catch (parseError: IOException) {
                             if (config.redactCloudPersonalData) {
@@ -1149,15 +1148,15 @@ class AiOrchestrator(
             val err = failure
             if (err is IOException) {
                 if (shouldFallbackToNonStream(err)) {
-                    _streamingContent.value = ""
-                    callLlm(config, messages, useTools, tools, exchange)
+                    onStreamText("")
+                    callLlm(config, messages, useTools, tools, exchange, maxTokens)
                 } else {
-                    _streamingContent.value = ""
+                    onStreamText("")
                     Result.failure(err)
                 }
             } else {
-                _streamingContent.value = ""
-                callLlm(config, messages, useTools, tools, exchange)
+                onStreamText("")
+                callLlm(config, messages, useTools, tools, exchange, maxTokens)
             }
         }
     }
@@ -1172,7 +1171,7 @@ class AiOrchestrator(
         tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
         exchange: PrivacyExchange,
         maxTokens: Int? = null,
-        onStreamText: (String) -> Unit = {}
+        onStreamText: (String) -> Unit = { _streamingContent.value = it }
     ): Result<LlmCallOutcome> {
         var last: Throwable? = null
         var attempt = 1

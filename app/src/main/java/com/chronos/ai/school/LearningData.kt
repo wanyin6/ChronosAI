@@ -120,56 +120,43 @@ interface LearningDao {
     @Query("SELECT * FROM learning_assessments WHERE goalId = :goalId ORDER BY createdAt") suspend fun assessments(goalId: String): List<LearningAssessment>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putAssessment(assessment: LearningAssessment)
 
+    @Query("SELECT * FROM learning_day_items WHERE unitId=:unitId AND kind != 'REVIEW' AND status NOT IN ('COMPLETED','CANCELLED','SKIPPED') ORDER BY dateIso, createdAt")
+    suspend fun unfinished(unitId: String): List<LearningDayItem>
+
+    @Query("SELECT * FROM learning_day_items WHERE goalId != :exceptGoal AND status != 'CANCELLED' AND dateIso >= :today")
+    suspend fun reserved(exceptGoal: String, today: String): List<LearningDayItem>
+
     @Transaction suspend fun replacePlan(goal: LearningGoal, units: List<LearningUnit>, items: List<LearningDayItem>) {
-        if (getGoal(goal.id) == null) putGoal(goal) else updateGoal(goal)
-        clearUnstartedDayItems(goal.id)
-        val oldUnits = units(goal.id)
-        val byId = oldUnits.associateBy { it.id }
-        val byTopic = oldUnits.filter { it.attempts > 0 || it.status !in setOf(UnitStatus.LOCKED.name, UnitStatus.READY.name) }
-            .associateBy { it.title.trim().lowercase() }
-        val claimed = mutableSetOf<String>()
-        val resolved = mutableListOf<Pair<LearningUnit, LearningUnit?>>()
-        units.forEachIndexed { index, incoming ->
-            val old = byId[incoming.id] ?: byTopic[incoming.title.trim().lowercase()]?.takeIf { it.id !in claimed }
-            old?.id?.let(claimed::add)
-            val adapted = if (old == null) incoming else incoming.copy(id = old.id)
-            resolved += adapted to old
+        val old = units(goal.id)
+        require(old.all { it.attempts == 0 && it.lessonJson == "{}" }) { "课程已开始，请用调整日程重新分配剩余任务" }
+        updateGoal(goal)
+        old.forEach { deleteUnit(it.id) }
+        units.forEach { insertUnit(it) }
+        putDayItems(items)
+    }
+
+    @Transaction suspend fun recordGrade(
+        item: LearningDayItem, before: LearningUnit, after: LearningUnit,
+        assessment: LearningAssessment, review: LearningDayItem?
+    ) {
+        check(getDayItem(item.id) == item && getUnit(before.id) == before) { "进度已更新，请重新打开课堂" }
+        putAssessment(assessment)
+        updateUnit(after)
+        updateDayItem(item.copy(
+            status = if (assessment.passed) "COMPLETED" else "PARTIAL",
+            completedCount = if (assessment.passed) item.targetCount else item.completedCount,
+            updatedAt = System.currentTimeMillis()
+        ))
+        if (review != null) {
+            putDayItems(listOf(review))
+            val next = units(before.goalId).firstOrNull { it.sequence == before.sequence + 1 }
+            if (next?.status == "LOCKED") updateUnit(next.copy(status = "READY"))
         }
-        // Free unique goalId+sequence slots before moving retained lessons. Evidence stays attached to the old id.
-        val parkingFloor = -1_000_000
-        oldUnits.forEachIndexed { index, old -> updateUnit(old.copy(sequence = parkingFloor - index)) }
-        val remap = resolved.mapNotNull { (new, old) -> old?.takeIf { it.id != new.id }?.let { new.id to it.id } }.toMap()
-        val pending = resolved.toMutableList()
-        while (pending.isNotEmpty()) {
-            val ready = pending.filter { (_, old) -> old == null || old.id !in pending.mapNotNull { it.second?.id } }
-                .ifEmpty { pending.take(1) }
-            for ((incoming, old) in ready) {
-                pending.removeAll { it.first === incoming }
-                if (old == null) {
-                    insertUnit(incoming)
-                    continue
-                }
-                val assessed = old.attempts > 0 || old.status !in setOf(UnitStatus.LOCKED.name, UnitStatus.READY.name)
-                updateUnit(if (assessed) incoming.copy(
-                    sequence = incoming.sequence, title = old.title, prerequisitesJson = old.prerequisitesJson,
-                    lessonJson = old.lessonJson.ifBlank { "{}" }, status = old.status, attempts = old.attempts,
-                    consecutivePasses = old.consecutivePasses, masteryScore = old.masteryScore,
-                    intervalDays = old.intervalDays, nextReviewDate = old.nextReviewDate,
-                    lastStudiedDate = old.lastStudiedDate, lastFeedback = old.lastFeedback
-                ) else incoming)
-            }
-        }
-        val stale = oldUnits.filter { it.id !in claimed }
-        var tail = units.size + 1
-        stale.forEach { old ->
-            if (old.attempts > 0 || old.status !in setOf(UnitStatus.LOCKED.name, UnitStatus.READY.name)) {
-                updateUnit(old.copy(sequence = tail++, lessonJson = old.lessonJson.ifBlank { "{}" }))
-            } else {
-                // Untouched lessons are interchangeable with the new route and can be removed safely.
-                deleteUnit(old.id)
-            }
-        }
-        if (items.isNotEmpty()) putDayItems(items.map { item -> remap[item.unitId]?.let { item.copy(unitId = it) } ?: item })
+    }
+
+    @Transaction suspend fun reschedule(before: List<LearningDayItem>, after: List<LearningDayItem>) {
+        require(before.all { getDayItem(it.id) == it }) { "日程已变化，请重试" }
+        putDayItems(after)
     }
 
     @Query("DELETE FROM learning_units WHERE id = :unitId") suspend fun deleteUnit(unitId: String)

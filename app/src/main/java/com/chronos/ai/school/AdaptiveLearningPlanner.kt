@@ -36,10 +36,14 @@ object AdaptiveLearningPlanner {
         units: List<LearningUnit>,
         calendar: List<DailyScheduleSnapshot>,
         completionRate: Double? = null,
-        today: LocalDate = LocalDate.now()
+        today: LocalDate = LocalDate.now(),
+        reserved: Map<String, Int> = emptyMap()
     ): LearningPlanResult {
         require(units.isNotEmpty()) { "课程路线不能为空" }
-        val capacities = calendar.map { capacity(it, completionRate) }.filter { !it.date.isBefore(today) }.sortedBy { it.date }
+        val capacities = calendar.map { day ->
+            val cap = capacity(day, completionRate)
+            cap.copy(effortMinutes = (cap.effortMinutes - reserved.getOrDefault(day.date, 0)).coerceAtLeast(0))
+        }.filter { !it.date.isBefore(today) }.sortedBy { it.date }
         require(capacities.isNotEmpty()) { "截止日期范围内没有可安排的日期" }
         val capacityLeft = capacities.associate { it.date to it.effortMinutes }.toMutableMap()
         val totalCapacity = capacities.sumOf { it.effortMinutes }

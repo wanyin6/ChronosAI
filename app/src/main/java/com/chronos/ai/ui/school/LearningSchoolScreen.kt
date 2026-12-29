@@ -53,12 +53,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -75,12 +77,23 @@ import com.chronos.ai.school.LearningLessonResult
 import com.chronos.ai.school.StudyItemStatus
 import com.chronos.ai.ui.theme.Horizon
 import java.time.LocalDate
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val busySeconds by produceState(0L, state.busy, state.busySinceMillis) {
+        if (!state.busy || state.busySinceMillis <= 0L) {
+            value = 0L
+        } else {
+            while (true) {
+                value = ((System.currentTimeMillis() - state.busySinceMillis) / 1_000L).coerceAtLeast(0L)
+                delay(1_000L)
+            }
+        }
+    }
     var composer by rememberSaveable { mutableStateOf("") }
     val active = state.lesson
     var recall by rememberSaveable(active) { mutableStateOf("") }
@@ -101,7 +114,7 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
             if (state.busy) item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(20.dp))
-                    Text(state.stage + " · " + state.streamedCharacters + " 字", Modifier.weight(1f).padding(10.dp))
+                    Text(state.stage + " · 已等待 " + busySeconds + " 秒 · " + state.streamedCharacters + " 字", Modifier.weight(1f).padding(10.dp))
                     TextButton(onClick = viewModel::cancelCurrent) { Text("停止") }
                 }
                 if (state.streamPreview.isNotBlank()) Text(state.streamPreview)

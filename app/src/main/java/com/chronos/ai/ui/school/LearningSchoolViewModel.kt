@@ -31,6 +31,7 @@ data class LearningSchoolUiState(
     val selectedGoalId: String? = null,
     val snapshot: LearningSchoolSnapshot = LearningSchoolSnapshot(),
     val busy: Boolean = false,
+    val busySinceMillis: Long = 0L,
     val stage: String = "",
     val streamedCharacters: Int = 0,
     val streamPreview: String = "",
@@ -108,7 +109,7 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
             } catch (error: Throwable) {
                 _state.update { it.copy(error = error.message ?: "没有完成本次操作") }
             } finally {
-                _state.update { it.copy(busy = false, stage = "") }
+                _state.update { it.copy(busy = false, busySinceMillis = 0L, stage = "") }
             }
         }
     }
@@ -129,7 +130,7 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
             } catch (error: Throwable) {
                 _state.update { it.copy(error = error.message ?: "添加资料失败") }
             } finally {
-                _state.update { it.copy(busy = false, stage = "") }
+                _state.update { it.copy(busy = false, busySinceMillis = 0L, stage = "") }
             }
         }
     }
@@ -143,7 +144,7 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
                 else _state.update { it.copy(error = "资料删除失败，请重试") }
             } catch (error: Throwable) {
                 _state.update { it.copy(error = error.message ?: "资料删除失败") }
-            } finally { _state.update { it.copy(busy = false, stage = "") } }
+            } finally { _state.update { it.copy(busy = false, busySinceMillis = 0L, stage = "") } }
         }
     }
 
@@ -193,7 +194,7 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
             } catch (error: Throwable) {
                 _state.update { it.copy(error = error.message ?: "课程生成失败") }
             } finally {
-                _state.update { it.copy(busy = false, stage = "") }
+                _state.update { it.copy(busy = false, busySinceMillis = 0L, stage = "") }
             }
         }
     }
@@ -219,7 +220,7 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
             } catch (error: Throwable) {
                 _state.update { it.copy(error = error.message ?: "评分没有完成，作答草稿仍在本页") }
             } finally {
-                _state.update { it.copy(busy = false, stage = "") }
+                _state.update { it.copy(busy = false, busySinceMillis = 0L, stage = "") }
             }
         }
     }
@@ -237,13 +238,13 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
                 _state.update { it.copy(notice = message) }
             } catch (error: Throwable) {
                 _state.update { it.copy(error = error.message ?: "补记失败") }
-            } finally { _state.update { it.copy(busy = false, stage = "") } }
+            } finally { _state.update { it.copy(busy = false, busySinceMillis = 0L, stage = "") } }
         }
     }
 
     fun cancelCurrent() {
         workJob?.cancel()
-        _state.update { it.copy(busy = false, stage = "", notice = "已停止等待。已经保存的资料、对话和作答草稿不会丢失。") }
+        _state.update { it.copy(busy = false, busySinceMillis = 0L, stage = "", notice = "已停止等待。已经保存的资料、对话和作答草稿不会丢失。") }
     }
 
     fun closeLesson() = _state.update { it.copy(lesson = null, lastGrade = null, notice = null) }
@@ -258,7 +259,7 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
             try { action(id) } catch (error: Throwable) {
                 _state.update { it.copy(error = error.message ?: "操作失败") }
             } finally {
-                _state.update { it.copy(busy = false, stage = "") }
+                _state.update { it.copy(busy = false, busySinceMillis = 0L, stage = "") }
             }
         }
     }
@@ -266,7 +267,7 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
     private fun launchWork(block: suspend () -> Unit) {
         if (workJob?.isCompleted == false) return
         workJob = viewModelScope.launch {
-            _state.update { it.copy(streamPreview = "", streamedCharacters = 0, notice = null) }
+            _state.update { it.copy(streamPreview = "", streamedCharacters = 0, notice = null, busySinceMillis = System.currentTimeMillis()) }
             block()
         }
     }

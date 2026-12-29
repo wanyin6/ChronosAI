@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.chronos.ai.ai.ChatAttachment
 import com.chronos.ai.school.LearningGoal
 import com.chronos.ai.school.LearningGradeResult
+import com.chronos.ai.school.LearningDayItem
 import com.chronos.ai.school.LearningLessonResult
 import com.chronos.ai.school.LearningSchoolEngine
 import com.chronos.ai.school.LearningSchoolSnapshot
@@ -159,17 +160,19 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
         val current = _state.value
         val goalId = current.selectedGoalId ?: return
         val today = LocalDate.now().toString()
-        val item = itemId?.let { id -> current.snapshot.todayItems.firstOrNull { it.id == id && it.dateIso <= today } }
+        val item = if (itemId != null) {
+            current.snapshot.todayItems.firstOrNull { it.id == itemId && it.dateIso <= today }
+        } else {
+            current.snapshot.todayItems
+                .filter { it.dateIso <= today && it.status in setOf("PLANNED", "IN_PROGRESS", "PARTIAL", "NEEDS_REPLAN") }
+                .sortedWith(compareByDescending<LearningDayItem> { it.kind == "REVIEW" }.thenBy { it.dateIso })
+                .firstOrNull()
+        }
         if (itemId != null && item == null) {
             _state.update { it.copy(error = "只能开始今天或逾期的学习项，未来日期的任务请到当天再学") }
             return
         }
         val unit = item?.let { chosen -> current.snapshot.units.firstOrNull { it.id == chosen.unitId } }
-            ?: current.snapshot.todayItems.firstOrNull { it.dateIso == today && it.unitId.let { id -> current.snapshot.units.any { u -> u.id == id } } }?.let { chosen -> current.snapshot.units.firstOrNull { it.id == chosen.unitId } }
-            ?: current.snapshot.units.firstOrNull { it.status == "READY" || it.status == "IN_PROGRESS" }
-            ?: current.snapshot.units.firstOrNull {
-                it.status == "MASTERED" && it.nextReviewDate?.let { date -> date <= LocalDate.now().toString() } == true
-            }
         if (unit == null) {
             _state.update { it.copy(error = "今天没有已解锁的新课或到期复习") }
             return

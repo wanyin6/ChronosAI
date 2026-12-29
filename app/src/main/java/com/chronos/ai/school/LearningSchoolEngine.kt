@@ -151,7 +151,14 @@ class LearningSchoolEngine(
                 "从以下对话提取一个公开知识检索词。优先查询考试官方日期、官方大纲或原始文档。仅输出检索词，严禁包含个人信息和用户原话。\n" + history.takeLast(2500),
                 maxTokens = 128).getOrNull()?.trim()?.takeIf { it.length in 2..80 && !it.contains('\n') }
             onStage("查询公开资料与考试信息")
-            query?.let { research.research(goalId, it, 4).getOrNull() }
+            query?.let { rawQuery ->
+                // The planner is instructed to produce a generic topic, but the
+                // final network boundary still sanitizes it locally. This keeps
+                // a malformed provider response from turning a search engine
+                // into an accidental PII sink.
+                val safeQuery = LearningSearchSafety.sanitizeQuery(rawQuery, config.cloudPrivacyCustomTerms)
+                safeQuery.takeIf { it.length >= 2 }?.let { research.research(goalId, it, 4).getOrNull() }
+            }
         } else null
         researched?.materials?.forEach { dao.putMaterial(it) }
         val context = contextAssembler.forQuestion(goal, dao.materials(goalId), LearningAgentRole.PLANNER,
@@ -275,17 +282,33 @@ class LearningSchoolEngine(
             ?.takeIf { it.coreIdea.isNotBlank() && it.recallQuestion.isNotBlank() && it.transferQuestion.isNotBlank() }
         val lesson = cached ?: run {
             onStage("老师在工作区查找本课材料")
-            val task = "基础：" + goal.currentLevel + "。本次任务：" + item.quantifiableTarget +
+            val baseTask = "基础：" + goal.currentLevel + "。本次任务：" + item.quantifiableTarget +
                 "。此前检验次数：" + unit.attempts + "。上次反馈：" + unit.lastFeedback.take(500) +
-                "。根据反馈补漏，复习时换新情境出题，给出具体练习内容。为单元「" + unit.title + "」制作一节 按本次任务量设计、以学会为目标的小课。目标：" + unit.outcome + "。掌握标准：" + unit.masteryCriteria +
+                "。根据反馈补漏，复习时换新情境出题，给出具体练习内容。为单元「" + unit.title + "」制作一节按本次任务量设计、以学会为目标的小课。目标：" + unit.outcome + "。掌握标准：" + unit.masteryCriteria +
                 "。请输出严格 JSON 对象，字段 title,coreIdea,analogy,conceptMap,steps,workedExample,commonMistake,recallQuestion,transferQuestion,rubric,expectedAnswer。" +
                 "conceptMap 为 2 至 5 个短节点，steps 为 2 至 6 步。recallQuestion 检查主动回忆，transferQuestion 要求在新情境应用。" +
                 "expectedAnswer 只用于教师评分，不得显示在课件正文。若没有来源支持，明确说明这是模型解释。" +
                 "只可使用下方上下文中真实出现的资料摘录；facts 无需重复摘录，资料来源会由程序从检索记录绑定。"
-            val raw = gateway.complete(LearningAgentRole.TEACHER, context.text, task, maxTokens = 1_800, onStage = onStage, onOutput = onOutput).getOrThrow()
-            val parsedRaw = parseJsonObject<LearningLesson>(raw).getOrThrow()
-            val parsed = parsedRaw.copy(sources = context.sourceHits.map { LearningSourceRef(it.materialId, it.title, it.locator) }.distinct())
-            LearningQualityGate.validateLesson(parsed, context.sourceHits.isNotEmpty()).getOrThrow()
+            var parsed: LearningLesson? = null
+            var lastFailure: Throwable? = null
+            repeat(2) { attempt ->
+                if (parsed != null) return@repeat
+                if (attempt > 0) onStage("上一版课程未通过检查，老师正在自动修正")
+                val task = baseTask + if (attempt == 0) "" else
+                    "\n上一版没有通过程序检查：${lastFailure?.message ?: "结构不完整"}。请只修正这个问题并重新输出完整 JSON，不要解释过程。"
+                val raw = gateway.complete(LearningAgentRole.TEACHER, context.text, task, maxTokens = 1_800, onStage = onStage, onOutput = onOutput).getOrElse {
+                    lastFailure = it
+                    return@repeat
+                }
+                val parsedRaw = parseJsonObject<LearningLesson>(raw).getOrElse {
+                    lastFailure = it
+                    return@repeat
+                }
+                val candidate = parsedRaw.copy(sources = context.sourceHits.map { LearningSourceRef(it.materialId, it.title, it.locator) }.distinct())
+                val checked = LearningQualityGate.validateLesson(candidate, context.sourceHits.isNotEmpty())
+                if (checked.isSuccess) parsed = candidate else lastFailure = checked.exceptionOrNull()
+            }
+            requireNotNull(parsed) { "老师生成的课程未通过检查：${lastFailure?.message ?: "结构不完整"}" }
             dao.updateUnit(unit.copy(lessonJson = json.encodeToString(LearningLesson.serializer(), parsed), status = UnitStatus.IN_PROGRESS.name, updatedAt = System.currentTimeMillis()))
             parsed
         }

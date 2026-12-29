@@ -9,6 +9,7 @@ import com.chronos.ai.school.LearningUnit
 import com.chronos.ai.school.LearningReviewSchedule
 import com.chronos.ai.school.LearningLesson
 import com.chronos.ai.school.LearningQualityGate
+import com.chronos.ai.school.LearningSearchSafety
 import com.chronos.ai.school.streamedJsonString
 import com.chronos.ai.data.local.backup.ChronosBackupPayload
 import com.chronos.ai.data.local.backup.LearningMaterialBackup
@@ -36,6 +37,13 @@ class LearningSchoolTest {
             expectedAnswer = "函数把输入映射到输出。"
         )
         assertTrue(LearningQualityGate.validateLesson(lesson, false).isFailure)
+    }
+
+    @Test fun publicSearchQueryRemovesPersonalDataAtTheNetworkBoundary() {
+        val query = LearningSearchSafety.sanitizeQuery("四级官方考试时间，邮箱 zhangsan@example.com，手机号 13800138000")
+        assertTrue(query.contains("四级官方考试时间"))
+        assertTrue(!query.contains("zhangsan@example.com"))
+        assertTrue(!query.contains("13800138000"))
     }
     @Test fun oldBackupRemainsReadableAndNewBackupIncludesLearningEvidence() {
         val old = kotlinx.serialization.json.Json.decodeFromString<ChronosBackupPayload>(

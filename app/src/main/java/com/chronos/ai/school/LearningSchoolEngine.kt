@@ -64,7 +64,10 @@ data class LearningGrade(
     val confidence: Int = 0,
     val feedback: String = "",
     val missingSkills: List<String> = emptyList(),
-    val recommendedPractice: String = ""
+    val recommendedPractice: String = "",
+    /** Stable categories let the planner choose a remedial activity without
+     * trusting free-form feedback as executable state. */
+    val mistakeTypes: List<String> = emptyList()
 )
 
 data class LearningSchoolSnapshot(
@@ -223,7 +226,7 @@ class LearningSchoolEngine(
         }
         val reserved = dao.reserved(goal.id, today.toString()).groupBy { it.dateIso }
         val result = AdaptiveLearningPlanner.plan(goal.id, units, calendar, completion, today,
-            reserved.mapValues { (_, rows) -> rows.sumOf { it.durationMinutes } })
+            reserved.mapValues { (_, rows) -> rows.sumOf { it.durationMinutes } }, goal.priority)
         require(result.items.isNotEmpty()) { "当前期限下没有可安排的学习日" }
         require(result.risk != "AT_RISK") {
             "预计需要 " + result.requiredMinutes + " 分钟，期限内仅能安排 " + result.availableMinutes + " 分钟。请延长期限或缩小学习范围"
@@ -282,7 +285,7 @@ class LearningSchoolEngine(
             val raw = gateway.complete(LearningAgentRole.TEACHER, context.text, task, maxTokens = 1_800, onStage = onStage, onOutput = onOutput).getOrThrow()
             val parsedRaw = parseJsonObject<LearningLesson>(raw).getOrThrow()
             val parsed = parsedRaw.copy(sources = context.sourceHits.map { LearningSourceRef(it.materialId, it.title, it.locator) }.distinct())
-            require(parsed.coreIdea.isNotBlank() && parsed.recallQuestion.isNotBlank() && parsed.transferQuestion.isNotBlank()) { "老师生成的课程结构不完整" }
+            LearningQualityGate.validateLesson(parsed, context.sourceHits.isNotEmpty()).getOrThrow()
             dao.updateUnit(unit.copy(lessonJson = json.encodeToString(LearningLesson.serializer(), parsed), status = UnitStatus.IN_PROGRESS.name, updatedAt = System.currentTimeMillis()))
             parsed
         }
@@ -310,24 +313,32 @@ class LearningSchoolEngine(
         val task = "按评分标准评估本次回答。回忆题：" + lesson.recallQuestion + "\n回忆答案：" + recall.take(4_000) +
             "\n迁移题：" + lesson.transferQuestion + "\n迁移答案：" + transfer.take(4_000) +
             "\n评分标准：" + lesson.rubric + "\n核心正确方向（不能照抄比对）：" + lesson.expectedAnswer +
-            "\n目标标准：" + unit.masteryCriteria + "。分别给回忆与迁移 0..100 分，计算综合分，估计评分置信度。只输出 JSON: {recallScore,transferScore,score,confidence,feedback,missingSkills,recommendedPractice}。"
+            "\n目标标准：" + unit.masteryCriteria + "。分别给回忆与迁移 0..100 分，计算综合分，估计评分置信度。mistakeTypes 只能从 [CONCEPT_GAP,PROCEDURE_ERROR,FACT_ERROR,TRANSFER_GAP,QUESTION_MISREAD,CARELESS_ERROR,EXPRESSION_GAP] 中选择，最多 3 个。只输出 JSON: {recallScore,transferScore,score,confidence,feedback,missingSkills,recommendedPractice,mistakeTypes}。"
         onStage("考官独立检查回忆与迁移证据")
         val raw = gateway.complete(LearningAgentRole.EXAMINER, context.text, task, maxTokens = 1_200, onStage = onStage, onOutput = onOutput).getOrThrow()
         val grade = parseJsonObject<LearningGrade>(raw).getOrThrow()
         require(grade.recallScore in 0..100 && grade.transferScore in 0..100 && grade.score in 0..100 && grade.confidence in 0..100) { "考官返回的评分范围无效" }
         require(grade.feedback.isNotBlank()) { "缺少评分反馈，请重新提交" }
-        val pass = grade.score >= 75 && grade.recallScore >= 70 && grade.transferScore >= 70 && grade.confidence >= 65
+        val allowedMistakes = setOf("CONCEPT_GAP", "PROCEDURE_ERROR", "FACT_ERROR", "TRANSFER_GAP", "QUESTION_MISREAD", "CARELESS_ERROR", "EXPRESSION_GAP")
+        val normalizedMistakes = grade.mistakeTypes.filter { it in allowedMistakes }.distinct().take(3)
+        val pass = grade.score >= 75 && grade.recallScore >= 70 && grade.transferScore >= 70 && grade.confidence >= 65 && normalizedMistakes.none { it == "CONCEPT_GAP" || it == "PROCEDURE_ERROR" }
         val today = LocalDate.now()
         val assessment = LearningAssessment(
             goalId = goalId, unitId = unitId, dayItemId = dayItemId,
             recallAnswer = recall.take(4_000), transferAnswer = transfer.take(4_000), score = grade.score,
             passed = pass, confidence = grade.confidence, feedback = grade.feedback.take(4_000),
-            evidenceJson = json.encodeToString(LearningGrade.serializer(), grade)
+            evidenceJson = json.encodeToString(LearningGrade.serializer(), grade.copy(mistakeTypes = normalizedMistakes))
         )
         val item = requireNotNull(dayItemId?.let { dao.getDayItem(it) })
         require(unit.goalId == goalId && item.unitId == unitId && item.status in listOf("IN_PROGRESS", "PARTIAL", "NEEDS_REPLAN"))
         val mastered = pass && dao.unfinished(unitId).none { it.id != item.id }
-        val interval = if (mastered) nextInterval(unit.intervalDays) else 0
+        val interval = if (mastered) LearningReviewSchedule.nextInterval(
+            previousDays = unit.intervalDays,
+            score = grade.score,
+            confidence = grade.confidence,
+            consecutivePasses = unit.consecutivePasses + 1,
+            mistakeCount = normalizedMistakes.size
+        ) else 0
         val due = if (mastered) today.plusDays(interval.toLong()).toString() else null
         val updated = unit.copy(
             lessonJson = "{}", attempts = unit.attempts + 1,
@@ -345,7 +356,7 @@ class LearningSchoolEngine(
         val summary = when {
             mastered -> "本单元通过，下次复习 $due"
             pass -> "本次通过，继续完成该单元剩余练习"
-            else -> "需要补漏：" + grade.missingSkills.joinToString("、") + "\n" + grade.recommendedPractice
+            else -> "需要补漏：" + (normalizedMistakes + grade.missingSkills).distinct().joinToString("、") + "\n" + grade.recommendedPractice
         }
         LearningGradeResult(assessment, "$summary · "+grade.score+" 分\n"+grade.feedback)
     }
@@ -404,8 +415,6 @@ class LearningSchoolEngine(
         dao.reschedule(movable, changes)
         return "已按课表和待办调整 " + changes.size + " 项，补记后仍需通过检验。"
     }
-
-    private fun nextInterval(previous: Int): Int = LearningReviewSchedule.nextInterval(previous)
 
     private inline fun <reified T> parseJsonObject(raw: String): Result<T> {
         val from = raw.indexOf('{')

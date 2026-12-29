@@ -37,12 +37,26 @@ object AdaptiveLearningPlanner {
         calendar: List<DailyScheduleSnapshot>,
         completionRate: Double? = null,
         today: LocalDate = LocalDate.now(),
-        reserved: Map<String, Int> = emptyMap()
+        reserved: Map<String, Int> = emptyMap(),
+        priority: Int = 2
     ): LearningPlanResult {
         require(units.isNotEmpty()) { "课程路线不能为空" }
+        val priorityFactor = when (priority.coerceIn(0, 4)) {
+            4 -> 1.15
+            3 -> 1.08
+            1 -> 0.92
+            0 -> 0.85
+            else -> 1.0
+        }
         val capacities = calendar.map { day ->
             val cap = capacity(day, completionRate)
-            cap.copy(effortMinutes = (cap.effortMinutes - reserved.getOrDefault(day.date, 0)).coerceAtLeast(0))
+            val adjusted = (cap.effortMinutes * priorityFactor).toInt().coerceAtMost(cap.effortMinutes + 20)
+            val priorityReason = when {
+                priority >= 3 -> "目标优先级较高，保留更多可用学习量"
+                priority <= 1 -> "目标优先级较低，为临近截止或高优先级事项保留容量"
+                else -> "按目标期限和当前安排平衡容量"
+            }
+            cap.copy(effortMinutes = (adjusted - reserved.getOrDefault(day.date, 0)).coerceAtLeast(0), reasons = cap.reasons + priorityReason)
         }.filter { !it.date.isBefore(today) }.sortedBy { it.date }
         require(capacities.isNotEmpty()) { "截止日期范围内没有可安排的日期" }
 

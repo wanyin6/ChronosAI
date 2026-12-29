@@ -6,6 +6,9 @@ import com.chronos.ai.data.repository.DailyScheduleSnapshot
 import com.chronos.ai.school.AdaptiveLearningPlanner
 import com.chronos.ai.school.LearningRetrieval
 import com.chronos.ai.school.LearningUnit
+import com.chronos.ai.school.LearningReviewSchedule
+import com.chronos.ai.school.LearningLesson
+import com.chronos.ai.school.LearningQualityGate
 import com.chronos.ai.school.streamedJsonString
 import com.chronos.ai.data.local.backup.ChronosBackupPayload
 import com.chronos.ai.data.local.backup.LearningMaterialBackup
@@ -17,6 +20,23 @@ import java.time.LocalDate
 import kotlinx.serialization.encodeToString
 
 class LearningSchoolTest {
+    @Test fun adaptiveReviewBringsWeakAnswersBackSooner() {
+        assertEquals(1, LearningReviewSchedule.nextInterval(14, 58, 80, 3, mistakeCount = 1))
+        assertEquals(3, LearningReviewSchedule.nextInterval(14, 72, 60, 2))
+        assertEquals(90, LearningReviewSchedule.nextInterval(14, 96, 92, 3))
+    }
+    @Test fun lessonQualityGateRejectsLeadingAndDuplicateQuestions() {
+        val lesson = LearningLesson(
+            title = "函数",
+            coreIdea = "函数把输入映射到输出。",
+            conceptMap = listOf("输入", "映射"),
+            steps = listOf("确定输入", "应用规则"),
+            recallQuestion = "请解释函数。",
+            transferQuestion = "请解释函数。",
+            expectedAnswer = "函数把输入映射到输出。"
+        )
+        assertTrue(LearningQualityGate.validateLesson(lesson, false).isFailure)
+    }
     @Test fun oldBackupRemainsReadableAndNewBackupIncludesLearningEvidence() {
         val old = kotlinx.serialization.json.Json.decodeFromString<ChronosBackupPayload>(
             "{\"version\":1,\"exportedAt\":1,\"courses\":[],\"tasks\":[],\"chatMessages\":[]}"
@@ -96,6 +116,18 @@ class LearningSchoolTest {
         assertTrue(result.items.isNotEmpty())
         assertTrue(result.items.all { it.startMinute == null })
         assertTrue(result.items.sumOf { it.targetCount } <= 30)
+    }
+
+    @Test fun higherPriorityGoalReceivesMoreCapacityWithSameCalendar() {
+        val today = LocalDate.now()
+        val days = (0..2).map { offset ->
+            val date = today.plusDays(offset.toLong())
+            DailyScheduleSnapshot(date.toString(), date.dayOfWeek.value, 1, emptyList(), emptyList())
+        }
+        val unit = LearningUnit("u", "g", 1, "练习", "完成", "通过", estimateMinutes = 120)
+        val low = AdaptiveLearningPlanner.plan("g", listOf(unit), days, today = today, priority = 0)
+        val high = AdaptiveLearningPlanner.plan("g", listOf(unit), days, today = today, priority = 4)
+        assertTrue(high.availableMinutes >= low.availableMinutes)
     }
 
     @Test fun scheduleRiskIsExplicitWhenDeadlineCapacityIsInsufficient() {

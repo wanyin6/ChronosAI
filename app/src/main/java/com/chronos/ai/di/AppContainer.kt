@@ -168,7 +168,7 @@ class AppContainer(context: Context) {
     }
 
     val learningResearchService: LearningResearchService by lazy {
-        LearningResearchService(webSearchClient, learningMaterialWorkspace)
+        LearningResearchService(webSearchClient)
     }
 
     val learningSchoolEngine: LearningSchoolEngine by lazy {

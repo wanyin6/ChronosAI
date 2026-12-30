@@ -9,6 +9,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import com.chronos.ai.data.local.security.LocalSecretStore
+import com.chronos.ai.data.local.security.sameHttpsOrigin
+import com.chronos.ai.data.local.security.schoolOrigin
+import com.chronos.ai.data.local.security.schoolSessionMatches
+import com.chronos.ai.data.local.security.validSchoolSchedule
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
@@ -124,6 +128,7 @@ class AppPreferences(private val context: Context) {
         val ROOT_KEEP_ALIVE_ENABLED = booleanPreferencesKey("root_keep_alive_enabled")
         val LAST_ROLLOVER_DATE = stringPreferencesKey("last_rollover_date")
         val SCHOOL_PORTAL_URL = stringPreferencesKey("school_portal_url")
+        val SCHOOL_SESSION_ORIGIN = stringPreferencesKey("school_session_origin")
         val SCHOOL_COOKIE = stringPreferencesKey("school_cookie")
         val SCHOOL_COOKIE_ENC = stringPreferencesKey("school_cookie_enc")
         val COURSE_SCHEDULE_URL = stringPreferencesKey("course_schedule_url")
@@ -143,7 +148,11 @@ class AppPreferences(private val context: Context) {
 
     val configFlow: Flow<AppConfig> = context.dataStore.data.map { prefs ->
         val apiKeyValue = readSecret(prefs, Keys.API_KEY_ENC, Keys.API_KEY)
-        val cookieValue = readSecret(prefs, Keys.SCHOOL_COOKIE_ENC, Keys.SCHOOL_COOKIE)
+        val portal = prefs[Keys.SCHOOL_PORTAL_URL]
+        val schedule = prefs[Keys.COURSE_SCHEDULE_URL]
+        val cookieValue = if (schoolSessionMatches(portal, schedule, prefs[Keys.SCHOOL_SESSION_ORIGIN])) {
+            readSecret(prefs, Keys.SCHOOL_COOKIE_ENC, Keys.SCHOOL_COOKIE)
+        } else ""
         AppConfig(
             apiBaseUrl = prefs[Keys.API_BASE_URL]?.takeIf { it.isNotBlank() } ?: AppConfig.DEFAULT_BASE_URL,
             apiKey = apiKeyValue,
@@ -155,8 +164,7 @@ class AppPreferences(private val context: Context) {
             lastRolloverDate = prefs[Keys.LAST_ROLLOVER_DATE] ?: "",
             schoolPortalUrl = prefs[Keys.SCHOOL_PORTAL_URL] ?: "",
             schoolCookie = cookieValue,
-            courseScheduleUrl = prefs[Keys.COURSE_SCHEDULE_URL]?.takeIf { it.isNotBlank() }
-                ?: AppConfig.DEFAULT_COURSE_SCHEDULE_URL,
+            courseScheduleUrl = validSchoolSchedule(portal, schedule),
             autoSyncCoursesEnabled = prefs[Keys.AUTO_SYNC_COURSES_ENABLED] ?: true,
             lastCourseSyncInfo = prefs[Keys.LAST_COURSE_SYNC_INFO] ?: "",
             useLocalModel = prefs[Keys.USE_LOCAL_MODEL] ?: apiKeyValue.isBlank(),
@@ -221,21 +229,41 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setSchoolPortalUrl(url: String) {
+        val origin = requireNotNull(schoolOrigin(url)) { "请填写有效的 HTTPS 教务入口" }
         context.dataStore.edit { prefs ->
+            val previous = prefs[Keys.SCHOOL_PORTAL_URL].orEmpty().ifBlank { AppConfig.DEFAULT_COURSE_SCHEDULE_URL }
+            if (!sameHttpsOrigin(origin, previous) ||
+                !schoolSessionMatches(previous, prefs[Keys.COURSE_SCHEDULE_URL], prefs[Keys.SCHOOL_SESSION_ORIGIN])) {
+                prefs.remove(Keys.SCHOOL_COOKIE_ENC)
+                prefs.remove(Keys.SCHOOL_COOKIE)
+                prefs.remove(Keys.SCHOOL_SESSION_ORIGIN)
+                prefs.remove(Keys.COURSE_SCHEDULE_URL)
+                prefs.remove(Keys.LAST_COURSE_SYNC_INFO)
+            }
             prefs[Keys.SCHOOL_PORTAL_URL] = url.trim()
         }
     }
 
-    suspend fun saveSchoolSession(cookie: String, scheduleUrl: String? = null) {
+    suspend fun saveSchoolSession(originUrl: String, cookie: String, scheduleUrl: String? = null) {
+        val origin = requireNotNull(schoolOrigin(originUrl)) { "教务入口无效" }
+        require(scheduleUrl == null || sameHttpsOrigin(scheduleUrl, origin)) { "课表不属于当前学校" }
         val cleanCookie = cookie.trim()
+        require(cleanCookie.none { it.isISOControl() }) { "登录会话格式异常，请重新登录" }
         val encrypted = if (cleanCookie.isBlank()) null else {
             withContext(Dispatchers.IO) { secretStore.encryptSecret(cleanCookie) }
                 ?: throw IllegalStateException("系统安全存储暂时不可用，教务 Cookie 未保存")
         }
         context.dataStore.edit { prefs ->
+            val portal = prefs[Keys.SCHOOL_PORTAL_URL].orEmpty().ifBlank { AppConfig.DEFAULT_COURSE_SCHEDULE_URL }
+            check(sameHttpsOrigin(origin, portal)) { "已切换学校，旧登录会话未保存" }
             if (encrypted != null) {
+                prefs[Keys.SCHOOL_SESSION_ORIGIN] = origin
                 prefs[Keys.SCHOOL_COOKIE_ENC] = encrypted
                 prefs.remove(Keys.SCHOOL_COOKIE)
+            } else {
+                prefs.remove(Keys.SCHOOL_COOKIE)
+                prefs.remove(Keys.SCHOOL_COOKIE_ENC)
+                prefs.remove(Keys.SCHOOL_SESSION_ORIGIN)
             }
             if (!scheduleUrl.isNullOrBlank()) {
                 prefs[Keys.COURSE_SCHEDULE_URL] = scheduleUrl.trim()

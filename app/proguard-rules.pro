@@ -11,3 +11,10 @@
 -keepclassmembers class com.chronos.ai.data.remote.dto.** {
     *** Companion;
 }
+
+# Native entry points and the callbacks looked up by name from bridge.cpp.
+-keep class com.chronos.ai.ai.local.NativeLlama { native <methods>; }
+-keepclassmembers class com.chronos.ai.ai.local.InferenceEvents {
+    boolean progress(int, int);
+    boolean piece(byte[]);
+}

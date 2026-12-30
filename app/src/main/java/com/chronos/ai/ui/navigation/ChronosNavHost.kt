@@ -200,15 +200,15 @@ fun ChronosMainScreen(container: AppContainer, requestNotifications: () -> Unit)
                 }
                 }
                 composable(ROUTE_COURSE_IMPORT) {
-                    val config by container.appPreferences.configFlow.collectAsStateWithLifecycle(initialValue = AppConfig())
+                    val config by container.appPreferences.configFlow.collectAsStateWithLifecycle(initialValue = null)
+                    val loaded = config ?: return@composable
                     CourseImportScreen(
                         aiOrchestrator = container.aiOrchestrator,
                         courseImportParser = container.courseImportParser,
                         courseSyncEngine = container.courseSyncEngine,
                         scheduleRepository = container.scheduleRepository,
                         appPreferences = container.appPreferences,
-                        initialPortalUrl = config.schoolPortalUrl,
-                        initialCookie = config.schoolCookie,
+                        initialPortalUrl = loaded.schoolPortalUrl,
                         onBack = { navController.popBackStack() }
                     )
                 }

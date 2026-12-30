@@ -21,8 +21,8 @@ android {
         minSdk = 26
         externalNativeBuild.cmake { targets += "chronos" }
         targetSdk = 35
-        versionCode = 23
-        versionName = "1.5.1"
+        versionCode = 24
+        versionName = "1.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         providers.gradleProperty("chronosAbi").orNull?.let { abi ->
@@ -39,6 +39,13 @@ android {
             }
         }
         release {
+            // A small, release-like preview can update the debug preview only. Production signing is external.
+            if (providers.gradleProperty("chronosPreview").isPresent) {
+                applicationIdSuffix = ".preview"
+                manifestPlaceholders["chronosName"] = "Chronos 体验版"
+                versionNameSuffix = "-local-preview"
+                signingConfig = signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -61,10 +68,25 @@ android {
         compose = true
         buildConfig = true
     }
+
+    testOptions.unitTests.isIncludeAndroidResources = true
+    sourceSets["test"].java.srcDir("src/sharedTest/java")
+    sourceSets["androidTest"].java.srcDir("src/sharedTest/java")
 }
 
 dependencies {
-    testImplementation("junit:junit:4.13.2")
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.ui.test.junit4)
+    debugImplementation(libs.androidx.ui.test.manifest)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.ui.test.junit4)
+    implementation(libs.zxing.core)
+    implementation(libs.zxing.embedded)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

@@ -5,7 +5,8 @@ import android.graphics.Bitmap
 import android.net.http.SslError
 import android.view.ViewGroup
 import android.webkit.CookieManager
-import com.chronos.ai.data.local.security.isSchoolUrl
+import com.chronos.ai.data.local.security.schoolOrigin
+import com.chronos.ai.data.local.security.schoolScheduleLinkFor
 import com.chronos.ai.data.local.security.sameHttpsOrigin
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -65,7 +66,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.chronos.ai.ai.AiOrchestrator
 import com.chronos.ai.ai.CourseImportParser
-import com.chronos.ai.data.local.datastore.AppConfig
 import com.chronos.ai.data.local.datastore.AppPreferences
 import com.chronos.ai.data.local.entity.CourseEntity
 import com.chronos.ai.data.remote.OpenAiClientFactory
@@ -76,6 +76,25 @@ import kotlinx.coroutines.launch
 private const val DEFAULT_JWGL_URL = "https://zfjw.fjlzy.com/jwglxt/xtgl/login_slogin.html"
 
 @SuppressLint("SetJavaScriptEnabled")
+internal fun WebView.configureSchoolBrowser() {
+    settings.apply {
+        javaScriptEnabled = true
+        domStorageEnabled = true
+        allowFileAccess = false
+        allowContentAccess = false
+        javaScriptCanOpenWindowsAutomatically = false
+        useWideViewPort = true
+        loadWithOverviewMode = true
+        setSupportZoom(true)
+        builtInZoomControls = true
+        displayZoomControls = false
+        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+    }
+    val cookieManager = CookieManager.getInstance()
+    cookieManager.setAcceptCookie(true)
+    cookieManager.setAcceptThirdPartyCookies(this, false)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CourseImportScreen(
@@ -85,15 +104,15 @@ fun CourseImportScreen(
     scheduleRepository: ScheduleRepository,
     appPreferences: AppPreferences,
     initialPortalUrl: String,
-    initialCookie: String,
     onBack: () -> Unit
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(2) }
     var warnings by remember { mutableStateOf(emptyList<String>()) }
     var saving by remember { mutableStateOf(false) }
-    var urlInput by rememberSaveable { mutableStateOf(initialPortalUrl.ifBlank { DEFAULT_JWGL_URL }) }
+    val entry = initialPortalUrl.takeIf { schoolOrigin(it) != null } ?: DEFAULT_JWGL_URL
+    var urlInput by rememberSaveable { mutableStateOf(entry) }
     var allowedSchoolUrl by rememberSaveable {
-        mutableStateOf(initialPortalUrl.ifBlank { DEFAULT_JWGL_URL })
+        mutableStateOf(entry)
     }
     var rawTextInput by rememberSaveable { mutableStateOf("") }
     var isParsing by remember { mutableStateOf(false) }
@@ -102,6 +121,9 @@ fun CourseImportScreen(
     var sslWarningShown by remember { mutableStateOf(false) }
     var parsedCourses by remember { mutableStateOf<List<CourseEntity>?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var opening by remember { mutableStateOf(false) }
+    var displayedUrl by remember { mutableStateOf<String?>(null) }
+    var extractedFrom by remember { mutableStateOf<String?>(null) }
     var autoRedirectedToSchedule by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
@@ -150,8 +172,8 @@ fun CourseImportScreen(
                 .padding(innerPadding)
         ) {
             TabRow(selectedTabIndex = selectedTab) {
-                listOf("原校正方", "文本 / ICS", "多校通用").forEachIndexed { i, label ->
-                    Tab(selected = selectedTab == i, enabled = !isParsing, onClick = {
+                listOf("网页登录", "文本 / ICS", "多校通用").forEachIndexed { i, label ->
+                    Tab(selected = selectedTab == i, enabled = !isParsing && !opening, onClick = {
                         selectedTab = i
                         statusMessage = null
                         warnings = emptyList()
@@ -213,13 +235,13 @@ fun CourseImportScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     IconButton(
-                        onClick = { webViewRef?.goBack() },
+                        onClick = { webViewRef?.goBack() }, enabled = !isParsing && !opening,
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "网页后退", modifier = Modifier.size(18.dp))
                     }
                     IconButton(
-                        onClick = { webViewRef?.reload() },
+                        onClick = { webViewRef?.reload() }, enabled = !isParsing && !opening,
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = "刷新", modifier = Modifier.size(18.dp))
@@ -231,17 +253,30 @@ fun CourseImportScreen(
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
-                    Button(onClick = {
-                        val target = if (urlInput.startsWith("http")) urlInput else "https://$urlInput"
-                        if (!sameHttpsOrigin(target, target)) {
+                    Button(enabled = !isParsing && !opening, onClick = {
+                        val input = urlInput.trim()
+                        val target = if (input.contains("://")) input else "https://$input"
+                        if (schoolOrigin(target) == null) {
                             statusMessage = "仅支持学校 HTTPS 教务站点"
                             return@Button
                         }
-                        urlInput = target
-                        allowedSchoolUrl = target
-                        statusMessage = null
-                        scope.launch { appPreferences.setSchoolPortalUrl(target) }
-                        webViewRef?.loadUrl(target)
+                        opening = true
+                        scope.launch {
+                            try {
+                                appPreferences.setSchoolPortalUrl(target)
+                                webViewRef?.stopLoading()
+                                urlInput = target
+                                allowedSchoolUrl = target
+                                displayedUrl = null
+                                extractedFrom = null
+                                autoRedirectedToSchedule = false
+                                sslWarningShown = false
+                                statusMessage = null
+                                webViewRef?.loadUrl(target)
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (_: Exception) { statusMessage = "保存学校入口失败，请重试" }
+                            finally { opening = false }
+                        }
                     }) {
                         Text("打开")
                     }
@@ -263,32 +298,9 @@ fun CourseImportScreen(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
-                            settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = true
-                                allowFileAccess = false
-                                allowContentAccess = false
-                                javaScriptCanOpenWindowsAutomatically = true
-                                useWideViewPort = true
-                                loadWithOverviewMode = true
-                                setSupportZoom(true)
-                                builtInZoomControls = true
-                                displayZoomControls = false
-                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            }
-                            val cookieManager = CookieManager.getInstance()
-                            cookieManager.setAcceptCookie(true)
-                            cookieManager.setAcceptThirdPartyCookies(this, false)
-                            if (initialCookie.isNotBlank() && sameHttpsOrigin(urlInput, allowedSchoolUrl)) {
-                                initialCookie.split(";").forEach { item ->
-                                    val trimmed = item.trim()
-                                    if (trimmed.isNotBlank()) {
-                                        cookieManager.setCookie(urlInput, trimmed)
-                                    }
-                                }
-                                cookieManager.flush()
-                            }
-
+                            configureSchoolBrowser()
+                            // The native cookie jar retains domain/path, Secure and HttpOnly semantics.
+                            // Never reconstruct WebView cookies from a background sync Cookie header.
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                     loadProgress = newProgress
@@ -303,27 +315,25 @@ fun CourseImportScreen(
                                     !sameHttpsOrigin(request.url.toString(), allowedSchoolUrl)
 
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                    statusMessage = null
-                                    if (!url.isNullOrBlank()) {
-                                        urlInput = url
+                                    if (!sameHttpsOrigin(url, allowedSchoolUrl)) {
+                                        view?.stopLoading()
+                                        statusMessage = "已阻止跳转到其他网站，请核对学校入口"
+                                        return
                                     }
+                                    displayedUrl = null
+                                    statusMessage = null
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     loadProgress = 100
                                     if (!url.isNullOrBlank() && sameHttpsOrigin(url, allowedSchoolUrl) && view?.url == url) {
                                         CookieManager.getInstance().flush()
-                                        val latestCookie = CookieManager.getInstance().getCookie(url).orEmpty()
-                                        scope.launch {
-                                            appPreferences.setSchoolPortalUrl(url)
-                                            if (latestCookie.isNotBlank()) {
-                                                appPreferences.saveSchoolSession(cookie = latestCookie)
-                                            }
-                                        }
-                                        // 正方教务登录成功后自动直达个人课表页，免去手动点菜单
-                                        if (!autoRedirectedToSchedule && url.contains("index_initMenu", ignoreCase = true)) {
+                                        displayedUrl = url
+                                        val schedule = schoolScheduleLinkFor(url)
+                                        if (!autoRedirectedToSchedule && schedule != null &&
+                                            url.contains("index_initMenu", ignoreCase = true)) {
                                             autoRedirectedToSchedule = true
-                                            view?.loadUrl(AppConfig.DEFAULT_COURSE_SCHEDULE_URL)
+                                            view.loadUrl(schedule)
                                         }
                                     }
                                 }
@@ -350,9 +360,20 @@ fun CourseImportScreen(
                                 }
                             }
 
-                            loadUrl(urlInput.takeIf(::isSchoolUrl) ?: DEFAULT_JWGL_URL)
                             webViewRef = this
+                            loadUrl(allowedSchoolUrl)
                         }
+                    },
+                    onReset = null,
+                    onRelease = { browser ->
+                        if (webViewRef === browser) {
+                            webViewRef = null
+                            displayedUrl = null
+                        }
+                        browser.stopLoading()
+                        browser.webChromeClient = null
+                        browser.webViewClient = WebViewClient()
+                        browser.destroy()
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -365,29 +386,36 @@ fun CourseImportScreen(
                         .padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            urlInput = AppConfig.DEFAULT_COURSE_SCHEDULE_URL
-                            webViewRef?.loadUrl(AppConfig.DEFAULT_COURSE_SCHEDULE_URL)
-                        },
-                        enabled = !isParsing
-                    ) {
-                        Text("直达课表页")
+                    val schedule = schoolScheduleLinkFor(displayedUrl) ?: schoolScheduleLinkFor(allowedSchoolUrl)
+                    if (schedule != null && sameHttpsOrigin(schedule, allowedSchoolUrl)) {
+                        OutlinedButton(onClick = { webViewRef?.loadUrl(schedule) }, enabled = !isParsing && !opening) {
+                            Text("直达课表页")
+                        }
                     }
                     Button(
                         onClick = {
                             val wv = webViewRef ?: return@Button
+                            val currentUrl = wv.url ?: return@Button
+                            if (currentUrl != displayedUrl || !sameHttpsOrigin(currentUrl, allowedSchoolUrl)) {
+                                statusMessage = "请等待当前学校的课表页加载完成"
+                                return@Button
+                            }
+                            extractedFrom = currentUrl
                             isParsing = true
                             statusMessage = null
                             CookieManager.getInstance().flush()
-                            val currentUrl = wv.url ?: urlInput
                             val cookie = CookieManager.getInstance().getCookie(currentUrl).orEmpty()
 
                             // 1. 优先尝试正方新教务原生 JSON 极速提取（0 AI 等待）
-                            if (currentUrl.contains("jwglxt", ignoreCase = true)) {
+                            if (schoolScheduleLinkFor(currentUrl) != null) {
                                 val semJs = "(function(){var x=document.getElementById('xnm');var q=document.getElementById('xqm');return (x?x.value:'')+'|'+(q?q.value:'');})();"
                                 wv.evaluateJavascript(semJs) { semRaw ->
                                     scope.launch {
+                                        if (wv.url != currentUrl || displayedUrl != currentUrl || webViewRef !== wv) {
+                                            statusMessage = "页面已切换，请重新提取课表"
+                                            isParsing = false
+                                            return@launch
+                                        }
                                         val cleanSem = semRaw?.trim('"').orEmpty()
                                         val parts = cleanSem.split("|")
                                         val xnm = parts.getOrNull(0)?.takeIf { it.length == 4 }
@@ -427,6 +455,11 @@ fun CourseImportScreen(
                                 """.trimIndent()
                                 wv.evaluateJavascript(extractScript) { raw ->
                                     scope.launch {
+                                        if (wv.url != currentUrl || displayedUrl != currentUrl || webViewRef !== wv) {
+                                            statusMessage = "页面已切换，请重新提取课表"
+                                            isParsing = false
+                                            return@launch
+                                        }
                                         val unescaped = raw?.let {
                                             runCatching { OpenAiClientFactory.json.decodeFromString<String>(it) }.getOrNull()
                                         } ?: raw?.trim('"').orEmpty()
@@ -445,7 +478,7 @@ fun CourseImportScreen(
                                 }
                             }
                         },
-                        enabled = !isParsing,
+                        enabled = !isParsing && !opening && displayedUrl != null,
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -461,7 +494,7 @@ fun CourseImportScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "此页用于导入 ICS 或粘贴课表文本。如需读取学校网页，请先在「原校正方 / 多校通用」中手动登录并打开个人课表。",
+                        text = "此页用于导入 ICS 或粘贴课表文本。如需读取学校网页，请先在「网页登录 / 多校通用」中手动登录并打开个人课表。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -536,13 +569,11 @@ fun CourseImportScreen(
                             if (selectedTab != 0) {
                                 appPreferences.setAutoSyncCoursesEnabled(false)
                             } else {
-                                val url = webViewRef?.url
-                                if (url != null && sameHttpsOrigin(url, allowedSchoolUrl)) {
-                                    appPreferences.saveSchoolSession(
-                                        cookie = CookieManager.getInstance().getCookie(url).orEmpty(),
-                                        scheduleUrl = url
-                                    )
-                                }
+                                val url = checkNotNull(extractedFrom)
+                                check(url == webViewRef?.url && sameHttpsOrigin(url, allowedSchoolUrl))
+                                val schedule = schoolScheduleLinkFor(url) ?: url
+                                val cookie = CookieManager.getInstance().getCookie(schedule).orEmpty()
+                                appPreferences.saveSchoolSession(originUrl = url, cookie = cookie, scheduleUrl = schedule)
                             }
                             scheduleRepository.replaceAllCourses(preview)
                             parsedCourses = null

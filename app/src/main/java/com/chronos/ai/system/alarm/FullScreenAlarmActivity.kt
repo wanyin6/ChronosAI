@@ -56,6 +56,18 @@ class FullScreenAlarmActivity : ComponentActivity() {
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
     private var taskId: Long = -1L
+    private val hideDetails = androidx.compose.runtime.mutableStateOf(true)
+    private val keyguard get() = getSystemService(KeyguardManager::class.java)
+
+    override fun onResume() {
+        super.onResume()
+        hideDetails.value = keyguard.isKeyguardLocked
+    }
+
+    override fun onPause() {
+        hideDetails.value = true
+        super.onPause()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,9 +84,16 @@ class FullScreenAlarmActivity : ComponentActivity() {
         setContent {
             ChronosTheme(darkTheme = true) {
                 FullScreenAlarmContent(
-                    title = title,
-                    description = desc,
-                    onMarkDone = {
+                    title = if (hideDetails.value) "有一项任务需要处理" else title,
+                    description = if (hideDetails.value) "解锁后查看内容或确认完成" else desc,
+                    locked = hideDetails.value,
+                    onMarkDone = mark@{
+                        if (keyguard.isKeyguardLocked || hideDetails.value) {
+                            keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+                                override fun onDismissSucceeded() { hideDetails.value = keyguard.isKeyguardLocked }
+                            })
+                            return@mark
+                        }
                         lifecycleScope.launch {
                             if (taskId > 0) {
                                 container.scheduleRepository.completeFromAlarm(taskId)
@@ -110,8 +129,6 @@ class FullScreenAlarmActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
-            val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-            km.requestDismissKeyguard(this, null)
         } else {
             @Suppress("DEPRECATION")
             window.addFlags(
@@ -119,7 +136,7 @@ class FullScreenAlarmActivity : ComponentActivity() {
                     WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
             )
         }
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     private fun startAlarmSoundAndVibration() {
@@ -174,6 +191,7 @@ class FullScreenAlarmActivity : ComponentActivity() {
 private fun FullScreenAlarmContent(
     title: String,
     description: String,
+    locked: Boolean,
     onMarkDone: () -> Unit,
     onSnooze10Min: () -> Unit,
     onDismiss: () -> Unit
@@ -226,7 +244,7 @@ private fun FullScreenAlarmContent(
         ) {
             Icon(Icons.Default.Check, contentDescription = null)
             Spacer(Modifier.size(8.dp))
-            Text("已完成（打卡并关闭）", fontWeight = FontWeight.Bold)
+            Text(if (locked) "解锁查看任务" else "已完成（打卡并关闭）", fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(12.dp))
         OutlinedButton(

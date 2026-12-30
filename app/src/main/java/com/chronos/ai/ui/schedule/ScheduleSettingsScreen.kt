@@ -966,102 +966,103 @@ private fun SettingsTab(
 
         var advanced by rememberSaveable { mutableStateOf(false) }
         if (uiState.config.useLocalModel) TextButton({ advanced = !advanced }) { Text(if (advanced) "收起高级配置" else "高级配置与自定义提示词") }
-        if (!uiState.config.useLocalModel || advanced)
-        Card(shape = RoundedCornerShape(16.dp)) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("云端接口与提示词", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    label = { Text("API Base URL") },
-                    placeholder = { Text("https://api.openai.com/v1/") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = { Text("API Key") },
-                    singleLine = true,
-                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showApiKey = !showApiKey }) {
-                            Icon(
-                                imageVector = if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "显示或隐藏 Key"
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+        if (!uiState.config.useLocalModel || advanced) {
+            Card(shape = RoundedCornerShape(16.dp)) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Text("云端接口与提示词", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
-                        value = modelName,
-                        onValueChange = { modelName = it },
-                        label = { Text("Model Name（需支持 Tool Use）") },
-                        placeholder = { Text("gpt-4o-mini / deepseek-chat") },
+                        value = baseUrl,
+                        onValueChange = { baseUrl = it },
+                        label = { Text("API Base URL") },
+                        placeholder = { Text("https://api.openai.com/v1/") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedButton(
-                        onClick = { onFetchModels(baseUrl, apiKey) },
-                        enabled = !uiState.isFetchingModels
+                    OutlinedTextField(
+                        value = apiKey,
+                        onValueChange = { apiKey = it },
+                        label = { Text("API Key") },
+                        singleLine = true,
+                        visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showApiKey = !showApiKey }) {
+                                Icon(
+                                    imageVector = if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "显示或隐藏 Key"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (uiState.isFetchingModels) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        } else {
-                            Text("获取模型")
+                        OutlinedTextField(
+                            value = modelName,
+                            onValueChange = { modelName = it },
+                            label = { Text("Model Name（需支持 Tool Use）") },
+                            placeholder = { Text("gpt-4o-mini / deepseek-chat") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = { onFetchModels(baseUrl, apiKey) },
+                            enabled = !uiState.isFetchingModels
+                        ) {
+                            if (uiState.isFetchingModels) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("获取模型")
+                            }
                         }
                     }
-                }
-                OutlinedTextField(
-                    value = customPrompt,
-                    onValueChange = { customPrompt = it },
-                    label = { Text("自定义人设 / System Prompt（可选）") },
-                    minLines = 2,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    OutlinedTextField(
+                        value = customPrompt,
+                        onValueChange = { customPrompt = it },
+                        label = { Text("自定义人设 / System Prompt（可选）") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { onSaveByok(baseUrl, apiKey, modelName, customPrompt) },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("保存配置")
-                    }
-                    OutlinedButton(
-                        onClick = { onTestConnection(baseUrl, apiKey, modelName) },
-                        enabled = !uiState.isTestingConnection,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        if (uiState.isTestingConnection) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { onSaveByok(baseUrl, apiKey, modelName, customPrompt) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("保存配置")
                         }
-                        Text("测试连通性")
+                        OutlinedButton(
+                            onClick = { onTestConnection(baseUrl, apiKey, modelName) },
+                            enabled = !uiState.isTestingConnection,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (uiState.isTestingConnection) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text("测试连通性")
+                        }
                     }
-                }
-                Text(
-                    text = "地址须使用 HTTPS（本机调试可用 localhost）。API Key 仅在本机系统安全存储中保存，不会进入备份或课表。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                uiState.testResultMessage?.let { msg ->
                     Text(
-                        text = msg,
+                        text = "地址须使用 HTTPS（本机调试可用 localhost）。API Key 仅在本机系统安全存储中保存，不会进入备份或课表。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (msg.startsWith("连接成功")) MaterialTheme.colorScheme.secondary
-                        else MaterialTheme.colorScheme.error
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    uiState.testResultMessage?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (msg.startsWith("连接成功")) MaterialTheme.colorScheme.secondary
+                            else MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
         }

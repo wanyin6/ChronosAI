@@ -6,6 +6,8 @@ import com.chronos.ai.data.local.datastore.AppPreferences
 import com.chronos.ai.data.local.entity.ChatMessageEntity
 import com.chronos.ai.data.local.entity.CourseEntity
 import com.chronos.ai.data.local.security.sameHttpsOrigin
+import com.chronos.ai.data.local.security.schoolScheduleLinkFor
+import com.chronos.ai.data.local.datastore.AppConfig
 import com.chronos.ai.data.remote.OpenAiClientFactory
 import com.chronos.ai.data.repository.ScheduleRepository
 import kotlinx.coroutines.Dispatchers
@@ -43,8 +45,11 @@ class CourseSyncEngine(
 ) {
     private val timeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
     private val json = OpenAiClientFactory.json
-    private val client: OkHttpClient by lazy { buildSchoolOkHttpClient(followRedirects = true) }
-    @Volatile private var allowedSchoolBaseUrl: String = com.chronos.ai.data.local.datastore.AppConfig.DEFAULT_COURSE_SCHEDULE_URL
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followSslRedirects(false)
+        .build()
 
     companion object {
         private const val MOBILE_UA =
@@ -55,22 +60,19 @@ class CourseSyncEngine(
     suspend fun syncCoursesNow(isAuto: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
         val config = appPreferences.getConfig()
-        allowedSchoolBaseUrl = config.courseScheduleUrl
         if (isAuto && !config.autoSyncCoursesEnabled) {
             return@withContext Result.success("自动同步已关闭")
         }
-        val safeOrigin = resolveOriginOrNull(config.courseScheduleUrl)
-            ?: return@withContext Result.failure(IllegalArgumentException("教务网址必须使用 HTTPS，请重新填写学校入口"))
-
         val targetUrl = config.courseScheduleUrl
-        if (!targetUrl.startsWith("$safeOrigin/", ignoreCase = true)) {
+        val portal = config.schoolPortalUrl.ifBlank { AppConfig.DEFAULT_COURSE_SCHEDULE_URL }
+        if (!sameHttpsOrigin(targetUrl, portal)) {
             return@withContext Result.failure(
                 IllegalArgumentException("教务网址主机与已保存的登录入口不一致，请重新登录当前学校")
             )
         }
         if (config.schoolCookie.isBlank()) {
             return@withContext Result.failure(
-                IllegalStateException("尚未保存教务登录会话，请进入「课表导入 → 原校正方」登录一次")
+                IllegalStateException("尚未保存教务登录会话，请进入「课表导入 → 网页登录」登录一次")
             )
         }
 
@@ -82,7 +84,7 @@ class CourseSyncEngine(
         val latestCookie = pageFetch.updatedCookie
 
         if (pageFetch.looksLikeLogin) {
-            val expiredMsg = "教务登录会话（Cookie）已过期，请进入「课表导入 → 原校正方」重新登录一次。"
+            val expiredMsg = "教务登录会话（Cookie）已过期，请进入「课表导入 → 网页登录」重新登录一次。"
             appPreferences.setLastCourseSyncInfo("${nowLabel()} 教务登录已过期")
             if (isAuto) {
                 chatMessageDao.insert(
@@ -102,7 +104,7 @@ class CourseSyncEngine(
         if (targetUrl.contains("jwglxt/kbcx/xskbcx", ignoreCase = true)) {
             val zfCourses = tryFetchZfSoftCourses(targetUrl, htmlBody, latestCookie)
             if (!zfCourses.isNullOrEmpty()) {
-                if (isAuto && !appPreferences.getConfig().autoSyncCoursesEnabled) return@withContext Result.success("已停止自动同步")
+                if (!stillCurrent(targetUrl, isAuto)) return@withContext Result.success("学校或同步设置已变更，未替换原课表")
                 scheduleRepository.replaceAllCourses(zfCourses)
                 val successMsg = "${nowLabel()} 同步成功（${zfCourses.size} 门课·正方原生）"
                 appPreferences.setLastCourseSyncInfo(successMsg)
@@ -110,6 +112,7 @@ class CourseSyncEngine(
             }
         }
 
+        if (!stillCurrent(targetUrl, isAuto)) return@withContext Result.success("已停止同步")
         // 2. 回退到 HTML 文本 + AI 解析
         val aiCourses = aiOrchestrator.parseCoursesFromRawText(cleanText).getOrElse { err ->
             val msg = "AI 解析课表失败：${err.message}"
@@ -123,7 +126,7 @@ class CourseSyncEngine(
             return@withContext Result.failure(IllegalStateException(msg))
         }
 
-        if (isAuto && !appPreferences.getConfig().autoSyncCoursesEnabled) return@withContext Result.success("已停止自动同步")
+        if (!stillCurrent(targetUrl, isAuto)) return@withContext Result.success("学校或同步设置已变更，未替换原课表")
         scheduleRepository.replaceAllCourses(aiCourses)
         val successMsg = "${nowLabel()} 同步成功（${aiCourses.size} 门课）"
         appPreferences.setLastCourseSyncInfo(successMsg)
@@ -150,7 +153,7 @@ class CourseSyncEngine(
             .build()
 
         val response = try {
-            client.newCall(request).execute()
+            clientFor(targetUrl).newCall(request).execute()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -167,7 +170,7 @@ class CourseSyncEngine(
                 val setCookies = resp.headers("Set-Cookie")
                 if (setCookies.isNotEmpty()) {
                     latestCookie = mergeCookies(latestCookie, setCookies)
-                    appPreferences.saveSchoolSession(cookie = latestCookie)
+                    appPreferences.saveSchoolSession(originUrl = targetUrl, cookie = latestCookie)
                 }
                 if (!resp.isSuccessful) {
                     return Result.failure(IllegalStateException("教务服务器返回 HTTP ${resp.code}"))
@@ -195,15 +198,10 @@ class CourseSyncEngine(
         )
     }
 
-    private fun resolveOriginOrNull(url: String): String? {
-        val httpUrl = url.toHttpUrlOrNull() ?: return null
-        if (!httpUrl.isHttps || !httpUrl.username.isEmpty() || !httpUrl.password.isEmpty()) return null
-        val defaultPort = httpUrl.port == 443
-        return if (defaultPort) {
-            "${httpUrl.scheme}://${httpUrl.host}"
-        } else {
-            "${httpUrl.scheme}://${httpUrl.host}:${httpUrl.port}"
-        }
+    private suspend fun stillCurrent(url: String, auto: Boolean): Boolean {
+        val current = appPreferences.getConfig()
+        return (!auto || current.autoSyncCoursesEnabled) && current.courseScheduleUrl == url &&
+            sameHttpsOrigin(url, current.schoolPortalUrl.ifBlank { AppConfig.DEFAULT_COURSE_SCHEDULE_URL })
     }
 
     /**
@@ -235,17 +233,16 @@ class CourseSyncEngine(
         overrideXqm: String? = null
     ): Result<List<CourseEntity>> = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
-        allowedSchoolBaseUrl = currentUrl
+        val portal = appPreferences.getConfig().schoolPortalUrl.ifBlank { AppConfig.DEFAULT_COURSE_SCHEDULE_URL }
+        if (!sameHttpsOrigin(currentUrl, portal)) {
+            return@withContext Result.failure(IllegalArgumentException("请先在当前学校打开课表"))
+        }
+        val client = clientFor(portal)
         if (cookie.isBlank()) {
             return@withContext Result.failure(IllegalStateException("未检测到登录 Cookie，请先完成教务登录"))
         }
-        val httpUrl = currentUrl.toHttpUrlOrNull()
-            ?: return@withContext Result.failure(IllegalArgumentException("无效的教务网址"))
-        if (!httpUrl.isHttps) {
-            return@withContext Result.failure(IllegalArgumentException("教务网址必须使用 HTTPS"))
-        }
-        val origin = "${httpUrl.scheme}://${httpUrl.host}:${httpUrl.port}"
-        val refererUrl = "$origin/jwglxt/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N253508&layout=default"
+        val refererUrl = schoolScheduleLinkFor(currentUrl)
+            ?: return@withContext Result.failure(IllegalArgumentException("未识别到正方教务系统"))
 
         val (xnm, xqm) = if (!overrideXnm.isNullOrBlank() && !overrideXqm.isNullOrBlank()) {
             overrideXnm to overrideXqm
@@ -266,7 +263,7 @@ class CourseSyncEngine(
             extractOrGuessSemester(indexHtml)
         }
 
-        val apiUrl = "$origin/jwglxt/kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N253508"
+        val apiUrl = refererUrl.toHttpUrlOrNull()!!.resolve("/jwglxt/kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N253508")!!
         val formBody = FormBody.Builder()
             .add("xnm", xnm)
             .add("xqm", xqm)
@@ -316,7 +313,8 @@ class CourseSyncEngine(
         cookie: String
     ): List<CourseEntity>? {
         val httpUrl = refererUrl.toHttpUrlOrNull() ?: return null
-        val apiUrl = "${httpUrl.scheme}://${httpUrl.host}:${httpUrl.port}/jwglxt/kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N253508"
+        val apiUrl = httpUrl.resolve("/jwglxt/kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N253508") ?: return null
+        val client = clientFor(refererUrl)
 
         val (xnm, xqm) = extractOrGuessSemester(indexHtml)
         val formBody = FormBody.Builder()
@@ -464,19 +462,14 @@ class CourseSyncEngine(
         return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
-    private fun buildSchoolOkHttpClient(followRedirects: Boolean = true): OkHttpClient {
-        return OkHttpClient.Builder()
-            .addNetworkInterceptor { chain ->
-                val request = chain.request()
-                if (!sameHttpsOrigin(request.url.toString(), allowedSchoolBaseUrl)) {
-                    throw java.io.IOException("已阻止向非教务站点发送登录信息")
-                }
-                chain.proceed(request)
+    // Bind the origin to this request chain. Parallel imports cannot change a redirect's policy.
+    private fun clientFor(portal: String): OkHttpClient = http.newBuilder()
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            if (!sameHttpsOrigin(request.url.toString(), portal)) {
+                throw java.io.IOException("已阻止向非教务站点发送登录信息")
             }
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .followRedirects(followRedirects)
-            .followSslRedirects(false)
-            .build()
-    }
+            chain.proceed(request)
+        }
+        .build()
 }

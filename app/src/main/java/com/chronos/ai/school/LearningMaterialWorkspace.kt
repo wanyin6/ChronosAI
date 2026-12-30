@@ -6,6 +6,7 @@ import com.chronos.ai.ai.AttachmentProcessor
 import com.chronos.ai.ai.ChatAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.security.MessageDigest
 
@@ -26,7 +27,7 @@ class LearningMaterialWorkspace(
         val sourceId = sha256(attachment.uriString + ":" + attachment.displayName + ":" + System.nanoTime()).take(24)
         val safeName = attachment.displayName.map { if (it.isISOControl() || it == '/' || it == '\\') '_' else it }
             .joinToString("").trim().trimStart('.').ifBlank { "material" }
-        val source = File(dir, "$sourceId-$safeName")
+        val source = File(dir, "$sourceId-${safeName.takeLast(54)}")
         val extracted = File(dir, "$sourceId.txt")
         val tmp = File.createTempFile(".learning-upload-", ".tmp", dir)
         try {
@@ -65,6 +66,10 @@ class LearningMaterialWorkspace(
         }
     }
 
+    suspend fun hasFiles(source: String, extracted: String): Boolean = withContext(Dispatchers.IO) {
+        safeFile(source).isFile && safeFile(extracted).isFile
+    }
+
     suspend fun readExtracted(relativePath: String): String = withContext(Dispatchers.IO) {
         val file = safeFile(relativePath)
         require(file.isFile) { "学习资料不存在" }
@@ -75,7 +80,7 @@ class LearningMaterialWorkspace(
         require(materialId.isNotBlank() && materialId.all { it.isLetterOrDigit() || it == '-' || it == '_' })
         require(text.length <= 2_000_000) { "单份学习资料提取文本超过备份安全上限" }
         val directory = File(root, "restored").apply { mkdirs() }
-        val destination = File(directory, "$materialId-${sha256(text).take(16)}.txt")
+        val destination = File(directory, "${java.util.UUID.randomUUID()}.txt")
         val temporary = File.createTempFile(".restore-", ".tmp", directory)
         try {
             temporary.writeText(text, Charsets.UTF_8)
@@ -94,20 +99,42 @@ class LearningMaterialWorkspace(
         deletedSource && deletedText
     }
 
-    suspend fun storePublicSnapshot(goalId: String, materialId: String, title: String, url: String, host: String, text: String): ImportedPublicSnapshot = withContext(Dispatchers.IO) {
-        val safeGoal = goalId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.ifBlank { "unassigned" }
-        val dir = File(root, safeGoal).apply { mkdirs() }
-        val safeId = materialId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
-        require(safeId.isNotBlank()) { "非法资料编号" }
-        val content = text.trim().take(250_000)
-        val dest = File(dir, "$safeId.txt")
-        dest.writeText(content, Charsets.UTF_8)
-        return@withContext ImportedPublicSnapshot(
-            extractedPath = dest.relativeTo(root).path.replace(File.separatorChar, '/'),
-            title = title.take(240), url = url.take(2_000), host = host.take(255),
-            contentHash = sha256(content), characterCount = content.length,
-            chunkCount = LearningRetrieval.split(content).size
-        )
+    /**
+     * Write immutable, private versions first. A failed transaction leaves all older paths valid.
+     * The database returns only paths it replaced or declined (e.g. a snippet after a full page).
+     */
+    internal suspend fun publishPublicSnapshots(
+        result: LearningResearchResult,
+        bodies: Map<String, String>,
+        commit: suspend (List<LearningMaterial>) -> List<LearningMaterial>
+    ): LearningResearchResult = withContext(Dispatchers.IO) {
+        val staged = mutableListOf<LearningMaterial>()
+        var committed = false
+        try {
+            for (material in result.materials) {
+                ensureActive()
+                val text = bodies.getValue(material.id)
+                check(material.kind == MaterialKind.PUBLIC_WEB.name && text.length in 1..250_000 &&
+                    text.length == material.characterCount && sha256(text) == material.contentHash) { "资料内容与核验记录不符" }
+                val dir = safeFile(material.goalId).apply { mkdirs() }
+                val dest = File(dir, "web-${java.util.UUID.randomUUID()}.txt")
+                val path = dest.relativeTo(root).path.replace(File.separatorChar, '/')
+                staged += material.copy(workspacePath = path, extractedPath = path)
+                dest.writeText(text, Charsets.UTF_8)
+            }
+            ensureActive()
+            val discarded = withContext(kotlinx.coroutines.NonCancellable) {
+                commit(staged).also { committed = true }
+            }
+            for (old in discarded) {
+                if (old.workspacePath == old.extractedPath) safeFile(old.workspacePath).delete()
+            }
+            val accepted = staged.filterNot { it in discarded }
+            val note = if (accepted.size < staged.size) result.note + " 本次仅获得摘要的旧网页已保留上次原文。" else result.note
+            result.copy(materials = accepted, note = note)
+        } finally {
+            if (!committed) staged.forEach { safeFile(it.workspacePath).delete() }
+        }
     }
 
     private fun safeFile(relativePath: String): File {
@@ -147,14 +174,4 @@ data class ImportedLearningMaterial(
     val characterCount: Int,
     val chunkCount: Int,
     val isImage: Boolean
-)
-
-data class ImportedPublicSnapshot(
-    val extractedPath: String,
-    val title: String,
-    val url: String,
-    val host: String,
-    val contentHash: String,
-    val characterCount: Int,
-    val chunkCount: Int
 )

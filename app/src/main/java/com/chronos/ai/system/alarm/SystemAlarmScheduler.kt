@@ -48,7 +48,7 @@ class SystemAlarmScheduler(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return scheduleExactInternal(triggerAt, pendingIntent)
+        return scheduleExactInternal(triggerAt, pendingIntent, task.isStrongAlarm)
     }
 
     /**
@@ -69,7 +69,7 @@ class SystemAlarmScheduler(
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return scheduleExactInternal(triggerAt, pendingIntent)
+        return scheduleExactInternal(triggerAt, pendingIntent, true)
     }
 
     override fun cancelAlarm(taskId: Long) {
@@ -91,7 +91,7 @@ class SystemAlarmScheduler(
         pendingTasks.forEach { scheduleAlarm(it) }
     }
 
-    private fun scheduleExactInternal(triggerAtMillis: Long, operation: PendingIntent): Boolean {
+    private fun scheduleExactInternal(triggerAtMillis: Long, operation: PendingIntent, strong: Boolean): Boolean {
         return try {
             val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 alarmManager.canScheduleExactAlarms()
@@ -99,7 +99,7 @@ class SystemAlarmScheduler(
                 true
             }
 
-            if (canExact) {
+            if (canExact && strong) {
                 val showIntent = PendingIntent.getActivity(
                     context,
                     0,
@@ -110,6 +110,8 @@ class SystemAlarmScheduler(
                     AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent),
                     operation
                 )
+            } else if (canExact) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, operation)
             } else {
                 // 无精确闹钟权限时优雅降级，避免 SecurityException
                 alarmManager.setAndAllowWhileIdle(

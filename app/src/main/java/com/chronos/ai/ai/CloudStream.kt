@@ -3,11 +3,14 @@ package com.chronos.ai.ai
 import com.chronos.ai.data.remote.OpenAiClientFactory
 import com.chronos.ai.data.remote.dto.FunctionCallDto
 import com.chronos.ai.data.remote.dto.TokenUsageDto
+import com.chronos.ai.data.remote.dto.ToolCallDto
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import java.io.IOException
 
@@ -22,14 +25,14 @@ internal class CloudHttpException(
     private val diagnosticBody: String = ""
 ) : IOException(message) {
     internal fun diagnosticFor(probe: (String) -> Boolean): Boolean =
-        probe("$message\n$diagnosticBody")
+        probe(diagnosticBody.ifBlank { message.orEmpty() })
 }
 
 internal fun parseRetryAfterMillis(header: String?, nowMillis: Long = System.currentTimeMillis()): Long? {
     val value = header?.trim().orEmpty()
     if (value.isEmpty()) return null
     val seconds = value.toLongOrNull()
-    if (seconds != null) return (seconds * 1000L).coerceIn(0L, 10_000L)
+    if (seconds != null) return seconds.coerceIn(0L, 10L) * 1000L
     return runCatching {
         val date = java.time.ZonedDateTime.parse(value, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
         (date.toInstant().toEpochMilli() - nowMillis).coerceIn(0L, 10_000L)
@@ -65,6 +68,35 @@ internal fun shouldFallbackToNonStream(error: Throwable): Boolean {
     }
 }
 
+/** Retry without the image only when the provider actually rejected image input. */
+internal fun rejectsImageInput(error: Throwable?): Boolean {
+    val http = error as? CloudHttpException ?: return false
+    if (http.statusCode !in setOf(400, 415, 422)) return false
+    return http.statusCode == 415 || http.diagnosticFor { raw ->
+        if (raw.startsWith(cloudErrorHint(http.statusCode))) return@diagnosticFor false
+        val text = raw.lowercase()
+        listOf("image", "vision", "multimodal", "multi-modal", "图片", "图像", "多模态").any(text::contains)
+    }
+}
+
+/** An incomplete second call must never cause the first action to run on its own. */
+internal fun validateCloudTools(calls: List<ToolCallDto>?, reason: String?) {
+    val invalid = "模型返回的工具指令不完整，本次操作未执行。请重新发送。"
+    if (calls.isNullOrEmpty()) {
+        check(reason?.lowercase() !in setOf("tool_calls", "function_call")) { invalid }
+        return
+    }
+    val seen = mutableSetOf<String>()
+    check(calls.size <= 128) { invalid }
+    for (call in calls) {
+        check(call.type == "function" && call.id.isNotBlank() && seen.add(call.id) && call.function.name.isNotBlank()) { invalid }
+        val arguments = call.function.arguments
+        check(arguments.length <= 1_048_576 && runCatching {
+            Json.parseToJsonElement(arguments) is JsonObject
+        }.getOrDefault(false)) { invalid }
+    }
+}
+
 /** A 400 explicitly blaming max_tokens allows one retry without that optional field. Never retry auth or quota errors. */
 internal fun rejectsMaxTokens(error: Throwable): Boolean {
     val http = error as? CloudHttpException ?: return false
@@ -79,15 +111,17 @@ internal fun rejectsMaxTokens(error: Throwable): Boolean {
 internal data class DecodedCloudReply(
     val text: String?,
     val reasoningLength: Int,
-    val toolCalls: List<com.chronos.ai.data.remote.dto.ToolCallDto>?,
+    val toolCalls: List<ToolCallDto>?,
     val usage: TokenUsageDto?
 )
 
 /** Accumulates OpenAI-compatible SSE deltas without losing split tool arguments or reasoning. */
 internal class CloudReplyAccumulator {
     private val text = StringBuilder()
-    private val reasoning = StringBuilder()
+    private var reasoningChars = 0
     private val toolBuilders = sortedMapOf<Int, ToolCallBuilder>()
+    var finishReason: String? = null
+        private set
     var usage: TokenUsageDto? = null
         private set
 
@@ -112,22 +146,28 @@ internal class CloudReplyAccumulator {
         }
         val choices = (chunk["choices"] as? kotlinx.serialization.json.JsonArray) ?: return false
         val firstChoice = choices.firstOrNull()?.let { runCatching { it.jsonObject }.getOrNull() } ?: return false
-        val delta = (firstChoice["delta"] as? JsonObject) ?: return false
+        (firstChoice["finish_reason"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+            finishReason = it
+        }
+        val delta = (firstChoice["delta"] as? JsonObject) ?: (firstChoice["message"] as? JsonObject) ?: return false
 
         val content = (delta["content"] as? JsonPrimitive)?.contentOrNull
         if (!content.isNullOrEmpty()) text.append(content)
 
         val reasoningPart = (delta["reasoning_content"] as? JsonPrimitive)?.contentOrNull
             ?: (delta["reasoning"] as? JsonPrimitive)?.contentOrNull
-        if (!reasoningPart.isNullOrEmpty()) reasoning.append(reasoningPart)
+        if (!reasoningPart.isNullOrEmpty()) reasoningChars += reasoningPart.length
 
-        val toolCallDeltas = (delta["tool_calls"] as? kotlinx.serialization.json.JsonArray) ?: return !content.isNullOrEmpty()
-        toolCallDeltas.forEach { tcElem ->
-            val tcObj = runCatching { tcElem.jsonObject }.getOrNull() ?: return@forEach
-            val idx = (tcObj["index"] as? JsonPrimitive)?.intOrNull ?: 0
+        val toolCallDeltas = delta["tool_calls"]?.takeUnless { it == JsonNull } ?: return !content.isNullOrEmpty()
+        require(toolCallDeltas is JsonArray)
+        toolCallDeltas.forEachIndexed { position, tcElem ->
+            val tcObj = tcElem.jsonObject
+            val idx = if ("index" in tcObj) requireNotNull((tcObj["index"] as? JsonPrimitive)?.intOrNull) else position
+            require(idx in 0..127)
+            require(tcObj["type"] == null || tcObj["type"] == JsonNull || tcObj["type"] == JsonPrimitive("function"))
             val builder = toolBuilders.getOrPut(idx) { ToolCallBuilder() }
             (tcObj["id"] as? JsonPrimitive)?.contentOrNull?.let { builder.id.append(it) }
-            val fnObj = (tcObj["function"] as? JsonObject) ?: return@forEach
+            val fnObj = tcObj["function"]?.takeUnless { it == JsonNull }?.jsonObject ?: return@forEachIndexed
             (fnObj["name"] as? JsonPrimitive)?.contentOrNull?.let { builder.name.append(it) }
             (fnObj["arguments"] as? JsonPrimitive)?.contentOrNull?.let { builder.arguments.append(it) }
         }
@@ -136,21 +176,21 @@ internal class CloudReplyAccumulator {
 
     fun textSnapshot(): String = text.toString()
 
-    fun reasoningLength(): Int = reasoning.length
+    fun reasoningLength(): Int = reasoningChars
 
     fun decode(): DecodedCloudReply {
-        val toolCalls = toolBuilders.entries.mapNotNull { (idx, b) ->
-            val fnName = b.name.toString()
-            if (fnName.isBlank()) return@mapNotNull null
-            com.chronos.ai.data.remote.dto.ToolCallDto(
+        val toolCalls = toolBuilders.entries.mapIndexed { position, (idx, b) ->
+            check(position == idx) { "工具指令缺少片段，未执行任何操作。" }
+            ToolCallDto(
                 id = b.id.toString().ifBlank { "call_stream_$idx" },
                 type = "function",
-                function = FunctionCallDto(name = fnName, arguments = b.arguments.toString().ifBlank { "{}" })
+                function = FunctionCallDto(name = b.name.toString(), arguments = b.arguments.toString())
             )
         }.takeIf { it.isNotEmpty() }
+        validateCloudTools(toolCalls, finishReason)
         return DecodedCloudReply(
             text = text.toString().takeIf { it.isNotBlank() },
-            reasoningLength = reasoning.length,
+            reasoningLength = reasoningChars,
             toolCalls = toolCalls,
             usage = usage
         )

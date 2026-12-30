@@ -99,10 +99,10 @@ import kotlin.math.roundToInt
 fun WhaleBalanceWidget(
     usageState: CloudUsageSnapshot,
     onRefreshBalance: () -> Unit,
+    modifier: Modifier = Modifier,
     contextUsage: ContextUsageInfo = ContextUsageInfo(),
     isAiGenerating: Boolean = false,
-    onHandoffSession: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onHandoffSession: () -> Unit = {}
 ) {
     val density = LocalDensity.current
     val context = LocalContext.current
@@ -395,22 +395,12 @@ fun WhaleBalanceWidget(
                 }
             }
 
-            val avatarRes = if (useHeterochromiaSkin) {
-                when {
-                    isPressed || usageState.isRefreshingBalance -> R.drawable.neko_h_xd
-                    isAiGenerating -> R.drawable.neko_h_eat
-                    turnToastText != null -> R.drawable.neko_h_grin
-                    contextUsage.percent >= 60 -> R.drawable.neko_h_wait
-                    else -> R.drawable.neko_h_idle
-                }
-            } else {
-                when {
-                    isPressed || usageState.isRefreshingBalance -> R.drawable.neko_xd
-                    isAiGenerating -> R.drawable.neko_eat
-                    turnToastText != null -> R.drawable.neko_grin
-                    contextUsage.percent >= 60 -> R.drawable.neko_wait
-                    else -> R.drawable.neko_idle
-                }
+            val avatarRes = when {
+                isPressed || usageState.isRefreshingBalance -> R.drawable.neko_xd
+                isAiGenerating -> if (useHeterochromiaSkin) R.drawable.neko_h_eat else R.drawable.neko_eat
+                turnToastText != null -> if (useHeterochromiaSkin) R.drawable.neko_h_grin else R.drawable.neko_grin
+                contextUsage.percent >= 60 -> R.drawable.neko_wait
+                else -> if (useHeterochromiaSkin) R.drawable.neko_h_idle else R.drawable.neko_idle
             }
             Image(
                 painter = painterResource(id = avatarRes),

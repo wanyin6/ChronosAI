@@ -20,7 +20,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="Chronos AI · 今日日程"
+            android:text="@string/widget_title"
             android:textColor="@color/widget_title_text"
             android:textSize="14sp"
             android:textStyle="bold" />
@@ -35,7 +35,7 @@
             android:paddingTop="2dp"
             android:paddingEnd="8dp"
             android:paddingBottom="2dp"
-            android:text="0/0"
+            android:text="@string/widget_count"
             android:textColor="@color/widget_accent_text"
             android:textSize="11sp"
             android:textStyle="bold" />
@@ -45,7 +45,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:padding="4dp"
-            android:text="↻"
+            android:text="@string/widget_refresh"
             android:textColor="@color/widget_accent_text"
             android:textSize="16sp"
             android:textStyle="bold" />
@@ -58,7 +58,7 @@
         android:layout_marginTop="8dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="今日暂无课程"
+        android:text="@string/widget_empty_courses"
         android:textColor="@color/widget_course_text"
         android:textSize="13sp"
         android:textStyle="bold" />
@@ -81,7 +81,7 @@
         android:layout_marginTop="8dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="• 今日待办已全部清空"
+        android:text="@string/widget_empty_tasks"
         android:textColor="@color/widget_task_primary_text"
         android:textSize="12sp" />
 

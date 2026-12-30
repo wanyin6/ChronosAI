@@ -843,7 +843,7 @@ private fun TaskAlarmDialog(
     }
     var timeText by remember(task.id) {
         mutableStateOf(
-            if (initialTime != null) String.format("%02d:%02d", initialTime.hour, initialTime.minute)
+            if (initialTime != null) String.format(java.util.Locale.ROOT, "%02d:%02d", initialTime.hour, initialTime.minute)
             else "14:30"
         )
     }
@@ -899,7 +899,7 @@ private fun CourseReminderDialog(
     onDismiss: () -> Unit,
     onConfirm: (Int, Boolean) -> Unit
 ) {
-    var selectedMins by remember { mutableStateOf(15) }
+    var selectedMins by remember { androidx.compose.runtime.mutableIntStateOf(15) }
     var isStrong by remember { mutableStateOf(true) }
 
     AlertDialog(

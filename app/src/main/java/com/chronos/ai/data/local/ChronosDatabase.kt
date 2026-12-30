@@ -37,7 +37,7 @@ class ChronosTypeConverters {
     @TypeConverter fun toChatCardType(value: String): ChatCardType = runCatching { ChatCardType.valueOf(value) }.getOrDefault(ChatCardType.NONE)
 }
 
-@Database(entities = [CourseEntity::class, TaskEntity::class, ChatMessageEntity::class, LearningGoal::class, LearningMessage::class, LearningMaterial::class, LearningUnit::class, LearningDayItem::class, LearningAssessment::class], version = 5, exportSchema = false)
+@Database(entities = [CourseEntity::class, TaskEntity::class, ChatMessageEntity::class, LearningGoal::class, LearningMessage::class, LearningMaterial::class, LearningUnit::class, LearningDayItem::class, LearningAssessment::class], version = 7, exportSchema = false)
 @TypeConverters(ChronosTypeConverters::class)
 abstract class ChronosDatabase : RoomDatabase() {
     abstract fun courseDao(): CourseDao
@@ -57,7 +57,7 @@ abstract class ChronosDatabase : RoomDatabase() {
         private val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) { db.execSQL("ALTER TABLE tasks ADD COLUMN planWork TEXT") }
         }
-        private val MIGRATION_3_4 = object : Migration(3, 4) {
+        internal val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS learning_goals (id TEXT NOT NULL, title TEXT NOT NULL, outcome TEXT NOT NULL, currentLevel TEXT NOT NULL, targetDate TEXT, priority INTEGER NOT NULL, status TEXT NOT NULL, preferencesJson TEXT NOT NULL, baselineJson TEXT NOT NULL, sourceState TEXT NOT NULL, sourceNote TEXT NOT NULL, estimateMinutes INTEGER NOT NULL, projectedRisk TEXT NOT NULL, planVersion INTEGER NOT NULL, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY(id))")
                 db.execSQL("CREATE TABLE IF NOT EXISTS learning_messages (id TEXT NOT NULL, goalId TEXT NOT NULL, turnIndex INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY(id), FOREIGN KEY(goalId) REFERENCES learning_goals(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
@@ -87,7 +87,7 @@ abstract class ChronosDatabase : RoomDatabase() {
 
         // v4 was used by two separate local experiments: an earlier school_records schema and the
         // first learning_* schema. Both upgrades are additive and keep whichever tables already exist.
-        private val MIGRATION_4_5 = object : Migration(4, 5) {
+        internal val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 MIGRATION_3_4.migrate(db)
                 val columns = db.query("PRAGMA table_info(learning_day_items)").use { cursor ->
@@ -101,8 +101,32 @@ abstract class ChronosDatabase : RoomDatabase() {
             }
         }
 
-        fun create(context: Context): ChronosDatabase = Room.databaseBuilder(context.applicationContext, ChronosDatabase::class.java, DB_NAME)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE learning_materials ADD COLUMN publishedDate TEXT")
+                db.execSQL("ALTER TABLE learning_materials ADD COLUMN sourceTier TEXT NOT NULL DEFAULT 'UNCLASSIFIED'")
+                db.execSQL("ALTER TABLE learning_materials ADD COLUMN evidenceState TEXT NOT NULL DEFAULT 'UNASSESSED'")
+                listOf(
+                    "stabilityDays REAL", "difficulty REAL", "reviewCount INTEGER NOT NULL DEFAULT 0",
+                    "lapses INTEGER NOT NULL DEFAULT 0", "lastReviewDate TEXT", "lastReviewAt INTEGER",
+                    "forgettingAtReview REAL", "reviewProfile TEXT"
+                ).forEach { column -> db.execSQL("ALTER TABLE learning_units ADD COLUMN $column") }
+                // Do not infer previous grades or move any already scheduled review.
+                // The old interval seeds the first new review if there is no FSRS state.
+            }
+        }
+
+        internal val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE learning_units ADD COLUMN draftRecall TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE learning_units ADD COLUMN draftTransfer TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        fun create(context: Context): ChronosDatabase = open(context, DB_NAME)
+
+        internal fun open(context: Context, name: String): ChronosDatabase = Room.databaseBuilder(context.applicationContext, ChronosDatabase::class.java, name)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
             .build()
     }
 }

@@ -1,0 +1,7 @@
+ZXing core 3.5.3
+https://github.com/zxing/zxing
+
+ZXing Android Embedded 4.3.0
+https://github.com/journeyapps/zxing-android-embedded
+
+Both distributed under the Apache License 2.0. See Apache-2.0.txt.

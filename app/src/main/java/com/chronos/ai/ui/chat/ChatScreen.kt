@@ -1297,7 +1297,7 @@ private fun resolveAttachment(context: Context, uri: Uri, forceImage: Boolean): 
 
 @Composable
 private fun StreamingWaitBar(stage: String?, stop: () -> Unit, cloud: Boolean = false, firstOutputReceived: Boolean = false) {
-    var elapsed by remember { mutableStateOf(0L) }
+    var elapsed by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     LaunchedEffect(Unit) {
         val start = android.os.SystemClock.elapsedRealtime()
         while (true) {

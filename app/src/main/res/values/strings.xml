@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">Chronos AI</string>
+    <string name="widget_title">Chronos AI · 今日日程</string>
+    <string name="widget_count">0/0</string>
+    <string name="widget_refresh">↻</string>
+    <string name="widget_empty_courses">今日暂无课程</string>
+    <string name="widget_empty_tasks">• 今日待办已全部清空</string>
 </resources>

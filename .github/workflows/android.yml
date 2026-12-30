@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths: &build_paths
       - 'app/**'
+      - 'desktop/**'
       - 'gradle/**'
       - 'gradlew*'
       - '*.gradle.kts'
@@ -34,10 +35,18 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Test desktop protocol and enable the Kotlin interoperability suite
+        run: |
+          python -m pip install --only-binary=:all: -r desktop/requirements.txt
+          python -m unittest discover -s desktop -p 'test_chronos_desktop.py' -v
+          echo "CHRONOS_DESKTOP_PYTHON=$(command -v python)" >> "$GITHUB_ENV"
       - name: Install native toolchain
         run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;27.3.13750724" "cmake;3.22.1"
       - name: Run unit tests and build debug APK
-        run: ./gradlew --no-daemon --stacktrace --info testDebugUnitTest assembleDebug
+        run: ./gradlew --no-daemon --stacktrace testDebugUnitTest assembleDebug assembleDebugAndroidTest -PchronosPreview
       - name: Save test reports
         if: always()
         uses: actions/upload-artifact@v6

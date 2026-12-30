@@ -28,7 +28,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.update
 import java.util.Locale
@@ -37,10 +36,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.delay
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -74,6 +70,7 @@ data class ContextUsageInfo(
  * AI 对话与多轮 Tool Calling 编排引擎 (Agent Loop)
  */
 internal fun isRetryableCloudFailure(error: Throwable): Boolean {
+    if (error is IllegalStateException || error is CancellationException) return false
     if (error is CloudHttpException) {
         return error.statusCode == 408 || error.statusCode == 409 || error.statusCode == 425 ||
             error.statusCode == 429 || error.statusCode in 500..599
@@ -442,7 +439,6 @@ class AiOrchestrator(
         // model can see which file to read.
         val imageUrls = if (config.redactCloudPersonalData) emptyList() else processed.mapNotNull { it.imageBase64DataUrl }
         val textWithExtractedDocsRaw = buildCombinedTextWithAttachments(effectiveText, processed)
-        val textWithExtractedDocs = textWithExtractedDocsRaw
         val affectedTaskIds = linkedSetOf<Long>()
         val tools = ToolRegistry.getToolDefinitions(
             enableWebSearch = config.webSearchEnabled,
@@ -505,7 +501,7 @@ class AiOrchestrator(
                     tools = if (allowTools) tools else null, exchange = privacyExchange
                 )
                 // 若云端模型不支持 Vision 图片输入（常见 HTTP 400），自动降级为纯文本 + OCR 识别结果重试
-                if (responseResult.isFailure && round == 1 && imageUrls.isNotEmpty() && !visionFallbackToTextOnly) {
+                if (rejectsImageInput(responseResult.exceptionOrNull()) && round == 1 && imageUrls.isNotEmpty() && !visionFallbackToTextOnly) {
                     visionFallbackToTextOnly = true
                     _streamingContent.value = ""
                     val lastIdx = requestMessages.indexOfLast { it.role == "user" }
@@ -527,7 +523,6 @@ class AiOrchestrator(
                     if (isContextOverflow) {
                         _streamingContent.value = ""
                         val sysMsg = requestMessages.firstOrNull { it.role == "system" }
-                        val compactUserText = textWithExtractedDocs.take(12_000)
                         val handoff = chatMessageDao.getRecentMessagesDesc(CONTEXT_HISTORY_LIMIT)
                             .firstOrNull { it.cardType == ChatCardType.SESSION_HANDOFF && !it.content.isNullOrBlank() }
                         val compactMessages = buildList {
@@ -775,7 +770,7 @@ class AiOrchestrator(
             OpenAiMessage.text(role = "system", content = withPrivacyNote(PromptTemplates.COURSE_EXTRACTION_SYSTEM_PROMPT, config)),
             OpenAiMessage.text(role = "user", content = truncated)
         )
-        val reply = callLlmWithRetry(config, messages, useTools = false, tools = null, exchange = privacyExchange)
+        val reply = callCloudWithRetry(config, messages, useTools = false, tools = null, exchange = privacyExchange, onStreamText = null)
             .getOrElse { return Result.failure(it) }
 
         val content = reply.message.textContent.orEmpty()
@@ -840,7 +835,7 @@ class AiOrchestrator(
             OpenAiMessage.text(role = "system", content = withPrivacyNote(systemPrompt, config)),
             OpenAiMessage.text(role = "user", content = userPrompt)
         )
-        return callLlmWithRetry(config, messages, useTools = false, tools = null, exchange = privacyExchange)
+        return callCloudWithRetry(config, messages, useTools = false, tools = null, exchange = privacyExchange, onStreamText = null)
             .map { extractJsonArray(it.message.textContent.orEmpty()) }
     }
 
@@ -1000,14 +995,14 @@ class AiOrchestrator(
         return result
     }
 
-    private suspend fun callLlmStreaming(
+    private suspend fun callCloudOnce(
         config: AppConfig,
         messages: List<OpenAiMessage>,
         useTools: Boolean,
         tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
         exchange: PrivacyExchange,
         maxTokens: Int? = null,
-        onStreamText: (String) -> Unit = { _streamingContent.value = it }
+        onStreamText: ((String) -> Unit)? = { _streamingContent.value = it }
     ): Result<LlmCallOutcome> = withContext(Dispatchers.IO) {
         val url = OpenAiClientFactory.resolveChatCompletionsUrl(requireSecureCloudUrl(config.apiBaseUrl))
         val outboundMessages = if (exchange.redactor.enabled) messages.map(exchange::redactOutbound) else messages
@@ -1017,147 +1012,29 @@ class AiOrchestrator(
             tools = if (useTools) exchange.redactTools(tools) else null,
             toolChoice = if (useTools) "auto" else null,
             temperature = cloudTemperature(config.modelName),
-            stream = true,
-            streamOptions = StreamOptionsDto(includeUsage = true),
+            stream = if (onStreamText != null) true else null,
+            streamOptions = onStreamText?.let { StreamOptionsDto(includeUsage = true) },
             maxTokens = maxTokens
         )
-        val reqBody = json.encodeToString(reqObj)
-            .toRequestBody("application/json; charset=utf-8".toMediaType())
-
-        val httpRequest = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer ${config.apiKey}")
-            .header("Accept", "text/event-stream")
-            .post(reqBody)
-            .build()
-
-        val call = okHttpClient.newCall(httpRequest)
-        val cancelHandle = coroutineContext.job.invokeOnCompletion { cause ->
-            if (cause is CancellationException) {
-                call.cancel()
+        try {
+            val response = CloudResponseReader.request(okHttpClient, url, config.apiKey, reqObj, { text, flush ->
+                onStreamText?.invoke(exchange.visibleStream(text, flush))
+            }) { status, diagnostic -> safeCloudError(status, diagnostic, config) }
+            Result.success(LlmCallOutcome(exchange.restoreInbound(response.message), response.usage))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (!isActive) throw CancellationException("生成已停止", error)
+            onStreamText?.invoke("")
+            val safe = when (error) {
+                is CloudHttpException -> error
+                is SocketTimeoutException -> IOException("云端模型超时，请重试或检查服务状态", error)
+                is java.net.ConnectException, is java.net.UnknownHostException -> IOException("网络连接失败，请检查接口地址和网络", error)
+                is javax.net.ssl.SSLException -> IllegalStateException("无法验证服务商的 HTTPS 连接，请核对地址与设备时间")
+                is IOException, is IllegalStateException -> error
+                else -> IllegalStateException("无法读取云端结果，请检查模型与接口设置")
             }
-        }
-        var failure: Throwable? = null
-        val sseResult = try {
-            runCatching {
-                call.execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        val errBody = resp.body?.string().orEmpty()
-                        val safeError = safeCloudError(resp.code, errBody, config)
-                        throw CloudHttpException(
-                            statusCode = resp.code,
-                            retryAfterMs = parseRetryAfterMillis(resp.header("Retry-After")),
-                            message = safeError,
-                            diagnosticBody = errBody
-                        )
-                    }
-                    val contentType = resp.header("Content-Type").orEmpty()
-                    val body = resp.body ?: return@runCatching null
-                    if (!contentType.contains("event-stream", ignoreCase = true) &&
-                        contentType.contains("application/json", ignoreCase = true)
-                    ) {
-                        return@runCatching null
-                    }
-
-                    val accumulator = CloudReplyAccumulator()
-                    val dataLines = mutableListOf<String>()
-                    var lastVisibleUpdateAt = 0L
-                    var pendingVisibleText = false
-                    fun publishVisible(force: Boolean = false) {
-                        val now = System.currentTimeMillis()
-                        if (!pendingVisibleText && !force) return
-                        if (force || now - lastVisibleUpdateAt >= 32L) {
-                            val visible = exchange.visibleStream(accumulator.textSnapshot(), flush = force)
-                            onStreamText(visible)
-                            lastVisibleUpdateAt = now
-                            pendingVisibleText = false
-                        }
-                    }
-                    fun flushEvent() {
-                        if (dataLines.isEmpty()) return
-                        val payload = dataLines.joinToString("\n").trim()
-                        dataLines.clear()
-                        if (payload.isBlank() || payload == "[DONE]") return
-                        try {
-                            val visibleChanged = accumulator.accept(payload)
-                            if (visibleChanged) {
-                                pendingVisibleText = true
-                                publishVisible()
-                            }
-                            if (accumulator.reasoningLength() > 0 && accumulator.textSnapshot().isBlank()) {
-                                onStreamText("正在思考推理过程…")
-                            }
-                        } catch (parseError: IOException) {
-                            if (config.redactCloudPersonalData) {
-                                throw IOException("服务商返回错误（详情已隐藏）")
-                            }
-                            throw parseError
-                        } catch (_: Exception) {
-                            // Ignore malformed non-critical SSE frames from incompatible providers.
-                        }
-                    }
-
-                    body.source().let { source ->
-                        val reader = source.inputStream().bufferedReader(Charsets.UTF_8)
-                        while (isActive) {
-                            val line = reader.readLine() ?: break
-                            val trimmed = line.trim()
-                            if (trimmed.startsWith("data:")) {
-                                dataLines.add(trimmed.removePrefix("data:").trim())
-                            } else if (trimmed.isEmpty() && dataLines.isNotEmpty()) {
-                                flushEvent()
-                            }
-                        }
-                        flushEvent()
-                    }
-                    publishVisible(force = true)
-
-                    if (!isActive) throw CancellationException("User cancelled generation")
-
-                    val decoded = accumulator.decode()
-                    if (decoded.text == null && decoded.toolCalls == null) {
-                        val reasoningHint = if (decoded.reasoningLength > 0) "模型只输出了推理过程，请重试或关闭深度思考模式。" else "云端模型未返回可用内容，请重试或更换模型"
-                        throw IOException(reasoningHint)
-                    } else {
-                        val rawMessage = OpenAiMessage.text(
-                            role = "assistant",
-                            content = decoded.text,
-                            toolCalls = decoded.toolCalls
-                        )
-                        LlmCallOutcome(
-                            message = exchange.restoreInbound(rawMessage),
-                            usage = decoded.usage
-                        )
-                    }
-                }
-            }.onFailure { err ->
-                if (err is CancellationException || !isActive) {
-                    throw CancellationException("User cancelled generation", err)
-                }
-                failure = err
-            }.getOrNull()
-        } finally {
-            cancelHandle.dispose()
-        }
-
-        if (!isActive) throw CancellationException("User cancelled generation")
-
-        if (sseResult != null) {
-            Result.success(sseResult)
-        } else {
-            val err = failure
-            if (err is IOException) {
-                if (shouldFallbackToNonStream(err)) {
-                    onStreamText("")
-                    callLlm(config, messages, useTools, tools, exchange, maxTokens)
-                } else {
-                    onStreamText("")
-                    Result.failure(err)
-                }
-            } else {
-                onStreamText("")
-                callLlm(config, messages, useTools, tools, exchange, maxTokens)
-            }
+            Result.failure(safe)
         }
     }
 
@@ -1171,106 +1048,22 @@ class AiOrchestrator(
         tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
         exchange: PrivacyExchange,
         maxTokens: Int? = null,
-        onStreamText: (String) -> Unit = { _streamingContent.value = it }
+        onStreamText: ((String) -> Unit)? = { _streamingContent.value = it }
     ): Result<LlmCallOutcome> {
         var last: Throwable? = null
         var attempt = 1
         while (attempt <= MAX_CLOUD_ATTEMPTS) {
-            val result = callLlmStreaming(config, messages, useTools, tools, exchange, maxTokens, onStreamText)
+            val result = callCloudOnce(config, messages, useTools, tools, exchange, maxTokens, onStreamText)
             if (result.isSuccess) return result
             last = result.exceptionOrNull()
             if (attempt == MAX_CLOUD_ATTEMPTS || last == null || !isRetryableCloudError(last)) break
             val backoff = INITIAL_BACKOFF_MS * (1L shl (attempt - 1))
             val retryAfter = (last as? CloudHttpException)?.retryAfterMs
             delay(retryAfter?.coerceAtMost(10_000L) ?: backoff)
-            onStreamText("")
+            onStreamText?.invoke("")
             attempt++
         }
         return Result.failure(last ?: IOException("云端请求失败"))
-    }
-
-    /** Auxiliary JSON completions get the same bounded retry policy as chat. */
-    private suspend fun callLlmWithRetry(
-        config: AppConfig,
-        messages: List<OpenAiMessage>,
-        useTools: Boolean,
-        tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
-        exchange: PrivacyExchange,
-        maxTokens: Int? = null
-    ): Result<LlmCallOutcome> {
-        var last: Throwable? = null
-        var attempt = 1
-        while (attempt <= MAX_CLOUD_ATTEMPTS) {
-            val result = callLlm(config, messages, useTools, tools, exchange, maxTokens)
-            if (result.isSuccess) return result
-            last = result.exceptionOrNull()
-            if (attempt == MAX_CLOUD_ATTEMPTS || last == null || !isRetryableCloudError(last)) break
-            val backoff = INITIAL_BACKOFF_MS * (1L shl (attempt - 1))
-            val retryAfter = (last as? CloudHttpException)?.retryAfterMs
-            delay(retryAfter?.coerceAtMost(10_000L) ?: backoff)
-            attempt++
-        }
-        return Result.failure(last ?: IOException("云端请求失败"))
-    }
-
-    private suspend fun callLlm(
-        config: AppConfig,
-        messages: List<OpenAiMessage>,
-        useTools: Boolean,
-        tools: List<com.chronos.ai.data.remote.dto.ToolDefinition>?,
-        exchange: PrivacyExchange,
-        maxTokens: Int? = null
-    ): Result<LlmCallOutcome> {
-        val url = OpenAiClientFactory.resolveChatCompletionsUrl(requireSecureCloudUrl(config.apiBaseUrl))
-        val outboundMessages = if (exchange.redactor.enabled) messages.map(exchange::redactOutbound) else messages
-        val request = ChatCompletionRequest(
-            model = config.modelName,
-            messages = outboundMessages,
-            tools = if (useTools) exchange.redactTools(tools) else null,
-            toolChoice = if (useTools) "auto" else null,
-            temperature = cloudTemperature(config.modelName),
-            maxTokens = maxTokens
-        )
-
-        return try {
-            val response = apiService.createChatCompletion(
-                fullEndpointUrl = url,
-                authorization = "Bearer ${config.apiKey}",
-                request = request
-            )
-            if (!response.isSuccessful) {
-                val errBody = response.errorBody()?.string()?.take(2_000).orEmpty()
-                return Result.failure(
-                    CloudHttpException(
-                        statusCode = response.code(),
-                        retryAfterMs = parseRetryAfterMillis(response.headers()["Retry-After"]),
-                        message = safeCloudError(response.code(), errBody, config),
-                        diagnosticBody = errBody
-                    )
-                )
-            }
-
-            val body = response.body()
-                ?: return Result.failure(IOException("模型返回空响应体"))
-            body.error?.message?.let { errMsg ->
-                val safe = safeCloudError(502, errMsg, config)
-                return Result.failure(IOException("API 错误: $safe"))
-            }
-            val message = body.choices.firstOrNull()?.message
-                ?: return Result.failure(IOException("模型响应中未包含 choices[0].message"))
-
-            Result.success(LlmCallOutcome(message = exchange.restoreInbound(message), usage = body.usage))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: SocketTimeoutException) {
-            Result.failure(IOException("请求超时，请检查网络或切换响应更快的模型", e))
-        } catch (e: IOException) {
-            val detail = if (config.redactCloudPersonalData) "" else "：${e.message}"
-            Result.failure(IOException("网络连接失败$detail", e))
-        } catch (e: Exception) {
-            val detail = if (config.redactCloudPersonalData) "（服务商返回的内容无法解析）" else "：${e.message}"
-            Result.failure(IllegalStateException("解析模型响应异常$detail", e))
-        }
     }
 
     /**

@@ -5,7 +5,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
@@ -207,6 +206,12 @@ class DailyBriefingWorker(
 
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_my_calendar)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.ic_menu_my_calendar)
+                    .setContentTitle("今日日程简报")
+                    .setContentText("解锁后查看日程")
+                    .build())
                 .setContentTitle(title)
                 .setContentText(shortText)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
@@ -220,16 +225,14 @@ class DailyBriefingWorker(
         }
 
         private fun ensureChannel(manager: NotificationManager) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "每日日程简报",
-                    NotificationManager.IMPORTANCE_DEFAULT
-                ).apply {
-                    description = "在防打扰时间结束后，汇总推送今日剩余课程、待办与临近 DDL"
-                }
-                manager.createNotificationChannel(channel)
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "每日日程简报",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "在防打扰时间结束后，汇总推送今日剩余课程、待办与临近 DDL"
             }
+            manager.createNotificationChannel(channel)
         }
     }
 }

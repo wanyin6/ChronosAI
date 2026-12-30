@@ -184,7 +184,7 @@ class TodayViewModel(
         val start = runCatching { LocalTime.parse(course.startTime) }.getOrNull() ?: return
         val triggerTime = start.minusMinutes(minutesBefore.toLong())
         val triggerMillis = date.atTime(triggerTime).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val timeLabel = String.format("%02d:%02d", triggerTime.hour, triggerTime.minute)
+        val timeLabel = String.format(java.util.Locale.ROOT, "%02d:%02d", triggerTime.hour, triggerTime.minute)
         viewModelScope.launch {
             scheduleRepository.createTasksWithAutoAlarm(
                 listOf(

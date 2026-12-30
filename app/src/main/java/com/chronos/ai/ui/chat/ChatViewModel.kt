@@ -318,7 +318,7 @@ class ChatViewModel(
             isLegacyOffice -> "⚠️ 暂不支持旧版格式"
             isWarning -> "⚠️ 读取失败"
             attachment.isImage && text.isBlank() -> "图片就绪"
-            text.length >= 1000 -> String.format("已读 %.1fk 字", text.length / 1000f)
+            text.length >= 1000 -> String.format(java.util.Locale.ROOT, "已读 %.1fk 字", text.length / 1000f)
             else -> "已读 ${text.length} 字"
         }
         return AttachmentPreviewState(

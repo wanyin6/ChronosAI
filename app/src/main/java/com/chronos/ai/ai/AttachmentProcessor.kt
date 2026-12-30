@@ -498,7 +498,7 @@ class AttachmentProcessor(private val context: Context) {
                 val totalMinutes = Math.round(frac * 24 * 60).toInt()
                 val hh = (totalMinutes / 60).coerceIn(0, 23)
                 val mm = (totalMinutes % 60).coerceIn(0, 59)
-                String.format("%s %02d:%02d", date.toString(), hh, mm)
+                String.format(java.util.Locale.ROOT, "%s %02d:%02d", date.toString(), hh, mm)
             } else {
                 date.toString()
             }

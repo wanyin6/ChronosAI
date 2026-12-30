@@ -7,6 +7,15 @@ import com.chronos.ai.school.AdaptiveLearningPlanner
 import com.chronos.ai.school.LearningRetrieval
 import com.chronos.ai.school.LearningUnit
 import com.chronos.ai.school.LearningReviewSchedule
+import com.chronos.ai.school.RecallRating
+import com.chronos.ai.school.RecallState
+import com.chronos.ai.school.LearningRemediation
+import com.chronos.ai.school.LearningGrade
+import com.chronos.ai.school.LearningMistake
+import com.chronos.ai.school.LearningEvidencePolicy
+import com.chronos.ai.school.EvidenceReview
+import com.chronos.ai.school.EvidenceFinding
+import com.chronos.ai.school.CrossGoalLearningScheduler
 import com.chronos.ai.school.LearningLesson
 import com.chronos.ai.school.LearningQualityGate
 import com.chronos.ai.school.LearningSearchSafety
@@ -21,11 +30,114 @@ import java.time.LocalDate
 import kotlinx.serialization.encodeToString
 
 class LearningSchoolTest {
-    @Test fun adaptiveReviewBringsWeakAnswersBackSooner() {
-        assertEquals(1, LearningReviewSchedule.nextInterval(14, 58, 80, 3, mistakeCount = 1))
-        assertEquals(3, LearningReviewSchedule.nextInterval(14, 72, 60, 2))
-        assertEquals(90, LearningReviewSchedule.nextInterval(14, 96, 92, 3))
+    @Test fun fsrsMatchesReferenceWithDelayedSameDayAndFailedRecalls() {
+        // py-fsrs 6.3.5, no fuzz, no learning/relearning steps, default retention.
+        val vector = listOf(
+            doubleArrayOf(0.0, 3.0, 2.3065, 2.1181039705, 2.0),
+            doubleArrayOf(3.0, 3.0, 13.8269036944, 2.1112142358, 14.0),
+            doubleArrayOf(15.0, 2.0, 41.0615903852, 4.7482847616, 41.0),
+            doubleArrayOf(0.0, 2.0, 41.0615903852, 6.4988950641, 41.0),
+            doubleArrayOf(30.0, 1.0, 2.5232232461, 8.8344389844, 3.0),
+            doubleArrayOf(0.0, 3.0, 2.5232232461, 8.8208329147, 3.0),
+            doubleArrayOf(1.0, 4.0, 4.8230301283, 8.4120385933, 5.0),
+            doubleArrayOf(6.0, 2.0, 8.4458089631, 8.9310655885, 8.0)
+        )
+        var prior: RecallState? = null
+        for ((days, rating, stability, difficulty, interval) in vector) {
+            val state = LearningReviewSchedule.update(prior, days.toLong(), RecallRating.entries[rating.toInt() - 1])
+            assertEquals(stability, state.stability, 1e-8)
+            assertEquals(difficulty, state.difficulty, 1e-8)
+            assertEquals(interval.toInt(), LearningReviewSchedule.interval(state.stability, 0.90))
+            prior = state
+        }
     }
+
+    @Test fun legacyUnitAndNextDayRemediationGetSafeIntervals() {
+        val date = LocalDate.of(2026, 11, 15)
+        val legacy = LearningUnit("u", "g", 1, "背诵单词", "运用", "", estimateMinutes = 15,
+            lastStudiedDate = date.minusDays(10).toString(), intervalDays = 10)
+        val goal = com.chronos.ai.school.LearningGoal(id = "g", title = "外语学习")
+        assertEquals(0.10, LearningReviewSchedule.forgetting(legacy, date)!!, 1e-9)
+        val lapse = LearningReviewSchedule.record(legacy, goal, date, RecallRating.AGAIN, 100)
+        val retry = LearningReviewSchedule.record(lapse.copy(status = "IN_PROGRESS"), goal,
+            date.plusDays(2), RecallRating.EASY, 200)
+        assertEquals("MEMORY", retry.reviewProfile)
+        assertEquals(1, retry.intervalDays)
+        assertEquals(2, retry.reviewCount)
+        assertEquals(date.plusDays(3).toString(), retry.nextReviewDate)
+    }
+
+    @Test fun fsrsUsesDifficultyRecallAndProfileSpecificRetention() {
+        val first = LearningReviewSchedule.update(null, 0, RecallRating.GOOD)
+        assertEquals(2.3065, first.stability, 0.0001)
+        assertEquals(6.4133 - kotlin.math.exp(0.8334 * 2) + 1, first.difficulty, 0.0001)
+        assertEquals(1.0, LearningReviewSchedule.retrievability(first.stability, 0), 1e-9)
+        val overdue = LearningReviewSchedule.retrievability(first.stability, 10)
+        assertTrue(overdue in 0.0..0.9)
+        val review = LearningReviewSchedule.update(first, 10, RecallRating.GOOD)
+        assertTrue(review.stability > first.stability)
+        assertTrue(review.difficulty in 1.0..10.0)
+        assertTrue(LearningReviewSchedule.interval(review.stability, 0.95) < LearningReviewSchedule.interval(review.stability, 0.88))
+    }
+
+    @Test fun fsrsFailureLapsesAndSameDayRetryDoesNotCreateLongInterval() {
+        val start = LearningReviewSchedule.update(null, 0, RecallRating.GOOD)
+        val lapse = LearningReviewSchedule.update(start, 8, RecallRating.AGAIN)
+        assertTrue(lapse.stability < start.stability)
+        val sameDay = LearningReviewSchedule.update(lapse, 0, RecallRating.GOOD)
+        assertTrue(sameDay.stability.isFinite())
+        val unit = LearningUnit("u", "g", 1, "单元", "会", "", estimateMinutes = 20, status = "MASTERED")
+        val goal = com.chronos.ai.school.LearningGoal(id = "g", title = "四级备考", targetDate = "2026-12-30")
+        val recorded = LearningReviewSchedule.record(unit, goal, LocalDate.parse("2026-12-29"), RecallRating.GOOD, 1234)
+        assertEquals("EXAM", recorded.reviewProfile)
+        assertEquals(1, recorded.intervalDays)
+        assertEquals(1, recorded.reviewCount)
+        val failed = LearningReviewSchedule.record(recorded.copy(status = "NEEDS_REVIEW"), goal, LocalDate.parse("2026-12-29"), RecallRating.AGAIN, 1235)
+        assertEquals(null, failed.nextReviewDate)
+        assertEquals(1, failed.lapses)
+        assertTrue((failed.forgettingAtReview ?: -1.0) in 0.0..1.0)
+    }
+
+    @Test fun remediationUsesMissedSkillAndCannotBePassedByHighOverallScoreAlone() {
+        val grade = LearningGrade(
+            recallScore = 96, transferScore = 64, score = 100, confidence = 95,
+            feedback = "会背诵但不会应用", mistakeTypes = listOf("TRANSFER_GAP")
+        )
+        val decision = LearningRemediation.decide(grade, 90)
+        assertTrue(!decision.passed)
+        assertEquals(RecallRating.AGAIN, decision.rating)
+        assertEquals("换场景应用", LearningRemediation.activity("NEW", decision.evidence).title)
+    }
+
+    @Test fun evidenceReviewRequiresDistinctHostsAndRejectsUnboundSources() {
+        val m1 = com.chronos.ai.school.LearningMaterial("m1", "g", "A", "PUBLIC_WEB", "a", "a", sourceUrl = "https://exam.gov.cn/x", host = "exam.gov.cn", contentHash = "a", sourceTier = "GOVERNMENT_DOMAIN_CLUE")
+        val m2 = com.chronos.ai.school.LearningMaterial("m2", "g", "B", "PUBLIC_WEB", "b", "b", sourceUrl = "https://school.example/a", host = "school.example", contentHash = "b", sourceTier = "EDUCATION_DOMAIN_CLUE")
+        val m3 = com.chronos.ai.school.LearningMaterial("m3", "g", "C", "PUBLIC_WEB", "c", "c", host = "school.example", contentHash = "c")
+        val texts = mapOf("m1" to "本次考试将在公告所列时间举行", "m2" to "学校将按公告列出的考试时间组织")
+        val same = EvidenceReview("CONVERGENT", "一致", listOf(EvidenceFinding("同一主张", listOf("m1", "m2"), true, quotes = texts)))
+        val sources = listOf(m1, m2).map { it.copy(publishedDate = "2026-12-01") }
+        fun review(value: EvidenceReview) = LearningEvidencePolicy.normalize(value, sources, "考试时间", texts, LocalDate.parse("2026-12-30"))
+        assertEquals(LearningEvidencePolicy.CORROBORATED, review(same).status)
+        val forged = same.copy(findings = listOf(EvidenceFinding("杜撰", listOf("not-imported"), true)))
+        assertEquals(LearningEvidencePolicy.INSUFFICIENT, review(forged).status)
+        val conflict = same.copy(status = "CONFLICT", findings = listOf(same.findings.first().copy(agrees = false)))
+        assertEquals(LearningEvidencePolicy.CONFLICT, review(conflict).status)
+        assertEquals("GOVERNMENT_DOMAIN_CLUE", LearningEvidencePolicy.tier("agency.gov.cn", true))
+        assertEquals("SEARCH_SNIPPET", LearningEvidencePolicy.tier("agency.gov.cn", false))
+        assertEquals("exam.gov.cn", LearningEvidencePolicy.siteKey("www.exam.gov.cn"))
+        assertTrue(!LearningEvidencePolicy.normalize(same, listOf(m1, m3), "考试日期").status.equals(LearningEvidencePolicy.CORROBORATED))
+        assertTrue(LearningEvidencePolicy.stale("2024-01-01", "下一次考试日期", LocalDate.parse("2026-12-29")))
+        assertTrue(!LearningEvidencePolicy.stale("2026-12-28", "下一次考试日期", LocalDate.parse("2026-12-29")))
+    }
+
+    @Test fun publicationMetadataNeverTreatsExamEventDateAsPublicationDate() {
+        assertEquals("2026-06-10", LearningEvidencePolicy.publishedDate("<meta property='article:published_time' content='2026-06-10T08:30:00Z'>"))
+        assertEquals("2025-11-03", LearningEvidencePolicy.publishedDate("""<script type='application/ld+json'>{"datePublished":"2025-11-03"}</script>"""))
+        assertEquals("2024-01-01", LearningEvidencePolicy.publishedDate("<time itemprop='datePublished' datetime='2024-01-01'></time>"))
+        assertEquals(null, LearningEvidencePolicy.publishedDate("<time class='event-date' datetime='2030-01-01'>考试日期</time>"))
+        assertEquals(null, LearningEvidencePolicy.publishedDate("<meta name='description' content='Exam date 2030-01-01'>"))
+    }
+
     @Test fun lessonQualityGateRejectsLeadingAndDuplicateQuestions() {
         val lesson = LearningLesson(
             title = "函数",
@@ -34,7 +146,7 @@ class LearningSchoolTest {
             steps = listOf("确定输入", "应用规则"),
             recallQuestion = "请解释函数。",
             transferQuestion = "请解释函数。",
-            expectedAnswer = "函数把输入映射到输出。"
+            rubric = "能独立说明函数映射的规则", expectedAnswer = "函数把输入映射到输出。"
         )
         assertTrue(LearningQualityGate.validateLesson(lesson, false).isFailure)
     }
@@ -126,7 +238,7 @@ class LearningSchoolTest {
         assertTrue(result.items.sumOf { it.targetCount } <= 30)
     }
 
-    @Test fun higherPriorityGoalReceivesMoreCapacityWithSameCalendar() {
+    @Test fun priorityDoesNotInventAvailableStudyMinutes() {
         val today = LocalDate.now()
         val days = (0..2).map { offset ->
             val date = today.plusDays(offset.toLong())
@@ -135,7 +247,27 @@ class LearningSchoolTest {
         val unit = LearningUnit("u", "g", 1, "练习", "完成", "通过", estimateMinutes = 120)
         val low = AdaptiveLearningPlanner.plan("g", listOf(unit), days, today = today, priority = 0)
         val high = AdaptiveLearningPlanner.plan("g", listOf(unit), days, today = today, priority = 4)
-        assertTrue(high.availableMinutes >= low.availableMinutes)
+        assertEquals(low.availableMinutes, high.availableMinutes)
+    }
+
+    @Test fun crossGoalSchedulerPrioritizesUrgentGoalAndPreservesStartedProgress() {
+        val today = LocalDate.parse("2026-12-29")
+        val days = (0..1).map { offset ->
+            val date = today.plusDays(offset.toLong())
+            DailyScheduleSnapshot(date.toString(), date.dayOfWeek.value, 1, emptyList(), emptyList())
+        }
+        val urgent = com.chronos.ai.school.LearningGoal(id = "urgent", title = "考试", targetDate = today.toString(), priority = 4, status = "ACTIVE")
+        val calm = com.chronos.ai.school.LearningGoal(id = "calm", title = "编程", targetDate = today.plusDays(1).toString(), priority = 1, status = "ACTIVE")
+        val u1 = LearningUnit("u1", "urgent", 1, "紧急", "掌握", "通过", estimateMinutes = 60)
+        val u2 = LearningUnit("u2", "calm", 1, "普通", "掌握", "通过", estimateMinutes = 60)
+        val fixed = com.chronos.ai.school.LearningDayItem("fixed", "urgent", "u1", today.toString(), durationMinutes = 30, status = "IN_PROGRESS")
+        val high = com.chronos.ai.school.LearningDayItem("high", "urgent", "u1", today.plusDays(1).toString(), durationMinutes = 60)
+        val low = com.chronos.ai.school.LearningDayItem("low", "calm", "u2", today.toString(), durationMinutes = 60)
+        val result = CrossGoalLearningScheduler.rebalance(listOf(urgent, calm), listOf(u1, u2), listOf(fixed, high, low), days, today)
+        assertTrue(result.atRiskGoalIds.isEmpty())
+        assertEquals(today.toString(), result.items.first { it.id == "high" }.dateIso)
+        assertEquals(today.plusDays(1).toString(), result.items.first { it.id == "low" }.dateIso)
+        assertEquals(fixed, result.items.first { it.id == "fixed" })
     }
 
     @Test fun scheduleRiskIsExplicitWhenDeadlineCapacityIsInsufficient() {

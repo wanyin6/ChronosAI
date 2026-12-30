@@ -42,7 +42,10 @@ data class LearningMaterial(
     val host: String = "", val trustedHost: Boolean = false, val mimeType: String = "",
     val contentHash: String, val characterCount: Int = 0, val chunkCount: Int = 0,
     val state: String = MaterialState.INDEXED.name, val checkedAt: Long? = null,
-    val importedAt: Long = System.currentTimeMillis(), val note: String = ""
+    val importedAt: Long = System.currentTimeMillis(), val note: String = "",
+    val publishedDate: String? = null,
+    @ColumnInfo(defaultValue = "'UNCLASSIFIED'") val sourceTier: String = "UNCLASSIFIED",
+    @ColumnInfo(defaultValue = "'UNASSESSED'") val evidenceState: String = "UNASSESSED"
 )
 
 @Serializable
@@ -55,7 +58,15 @@ data class LearningUnit(
     val status: String = UnitStatus.LOCKED.name, val attempts: Int = 0,
     val consecutivePasses: Int = 0, val masteryScore: Int = 0, val intervalDays: Int = 0,
     val nextReviewDate: String? = null, val lastStudiedDate: String? = null,
-    val lastFeedback: String = "", val updatedAt: Long = System.currentTimeMillis()
+    val lastFeedback: String = "", val updatedAt: Long = System.currentTimeMillis(),
+    // Null distinguishes an old / untested unit from an FSRS estimate.
+    val stabilityDays: Double? = null, val difficulty: Double? = null,
+    @ColumnInfo(defaultValue = "0") val reviewCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val lapses: Int = 0,
+    val lastReviewDate: String? = null, val lastReviewAt: Long? = null,
+    val forgettingAtReview: Double? = null, val reviewProfile: String? = null,
+    @ColumnInfo(defaultValue = "''") val draftRecall: String = "",
+    @ColumnInfo(defaultValue = "''") val draftTransfer: String = ""
 )
 
 @Serializable
@@ -81,6 +92,13 @@ data class LearningAssessment(
 
 @Dao
 interface LearningDao {
+    @Query("""SELECT goalId,
+              SUM(CASE WHEN dateIso < :today AND status = 'PLANNED' AND kind != 'REVIEW' THEN 1 ELSE 0 END) AS unchecked,
+              SUM(CASE WHEN dateIso = :today OR status IN ('IN_PROGRESS','PARTIAL') OR kind = 'REVIEW' THEN durationMinutes ELSE 0 END) AS minutes,
+              SUM(CASE WHEN kind = 'REVIEW' THEN 1 ELSE 0 END) AS reviews
+              FROM learning_day_items WHERE dateIso <= :today AND status IN ('PLANNED','PARTIAL','NEEDS_REPLAN','IN_PROGRESS')
+              AND goalId IN (SELECT id FROM learning_goals WHERE status = 'ACTIVE') GROUP BY goalId""")
+    fun observeLoad(today: String): Flow<List<LearningLoad>>
     @Query("SELECT * FROM learning_goals WHERE status != 'ARCHIVED' ORDER BY priority DESC, updatedAt DESC") fun observeGoals(): Flow<List<LearningGoal>>
     @Query("SELECT * FROM learning_goals WHERE id = :id") suspend fun getGoal(id: String): LearningGoal?
     @Query("SELECT * FROM learning_goals") suspend fun allGoals(): List<LearningGoal>
@@ -107,6 +125,31 @@ interface LearningDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putMaterial(material: LearningMaterial)
     @Query("DELETE FROM learning_materials WHERE id = :id") suspend fun deleteMaterial(id: String)
 
+    @Transaction suspend fun commitPublicSnapshots(incoming: List<LearningMaterial>): List<LearningMaterial> {
+        require(incoming.distinctBy { it.id }.size == incoming.size)
+        val discarded = mutableListOf<LearningMaterial>()
+        for (next in incoming) {
+            require(next.kind == MaterialKind.PUBLIC_WEB.name && next.workspacePath == next.extractedPath)
+            val old = getMaterial(next.id)
+            if (old != null) {
+                check(next.goalId == old.goalId && old.kind == next.kind && old.sourceUrl == next.sourceUrl) {
+                    "资料来源已变化，请重新检索"
+                }
+                check((next.checkedAt ?: 0L) >= (old.checkedAt ?: 0L)) { "已有较新的资料，请重新检索" }
+                if (old.state == MaterialState.INDEXED.name && next.state == MaterialState.PARTIAL.name) {
+                    discarded += next
+                    continue
+                }
+                if (old.workspacePath != next.workspacePath) discarded += old
+            }
+            putMaterial(next)
+        }
+        return discarded
+    }
+
+    @Query("UPDATE learning_goals SET sourceState = :state, sourceNote = :note, updatedAt = :now WHERE id = :id")
+    suspend fun recordResearch(id: String, state: String, note: String, now: Long): Int
+
     @Query("SELECT * FROM learning_units WHERE goalId = :goalId ORDER BY sequence") fun observeUnits(goalId: String): Flow<List<LearningUnit>>
     @Query("SELECT * FROM learning_units WHERE goalId = :goalId ORDER BY sequence") suspend fun units(goalId: String): List<LearningUnit>
     @Query("SELECT * FROM learning_units WHERE id = :id") suspend fun getUnit(id: String): LearningUnit?
@@ -117,28 +160,59 @@ interface LearningDao {
     @Query("SELECT * FROM learning_day_items WHERE id = :itemId") suspend fun getDayItem(itemId: String): LearningDayItem?
     @Query("SELECT * FROM learning_day_items WHERE goalId = :goalId AND dateIso BETWEEN :fromDate AND :toDate ORDER BY dateIso, COALESCE(startMinute, 1440)") suspend fun dayItems(goalId: String, fromDate: String, toDate: String): List<LearningDayItem>
     @Query("SELECT * FROM learning_day_items WHERE goalId = :goalId AND dateIso = :dateIso ORDER BY COALESCE(startMinute, 1440)") suspend fun dayItemsForDate(goalId: String, dateIso: String): List<LearningDayItem>
-    @Query("SELECT * FROM learning_day_items WHERE goalId = :goalId AND (dateIso = :dateIso OR (dateIso < :dateIso AND status IN ('PLANNED', 'IN_PROGRESS', 'PARTIAL', 'NEEDS_REPLAN'))) ORDER BY dateIso, COALESCE(startMinute, 1440)") fun observeItemsUpTo(goalId: String, dateIso: String): Flow<List<LearningDayItem>>
+    @Query("""SELECT * FROM learning_day_items WHERE goalId = :goalId AND
+        (dateIso BETWEEN :today AND :weekEnd OR (dateIso < :today AND status IN ('PLANNED','IN_PROGRESS','PARTIAL','NEEDS_REPLAN')))
+        AND status NOT IN ('CANCELLED','SKIPPED') ORDER BY dateIso, createdAt, id""")
+    fun observeStudyWeek(goalId: String, today: String, weekEnd: String): Flow<List<LearningDayItem>>
     @Query("SELECT * FROM learning_day_items WHERE goalId = :goalId AND unitId = :unitId AND dateIso = :dateIso AND kind = 'REVIEW' ORDER BY createdAt LIMIT 1") suspend fun reviewItem(goalId: String, unitId: String, dateIso: String): LearningDayItem?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putDayItems(items: List<LearningDayItem>)
     @Update suspend fun updateDayItem(item: LearningDayItem)
     @Query("DELETE FROM learning_day_items WHERE goalId = :goalId AND status IN ('PLANNED', 'NEEDS_REPLAN') AND kind != 'REVIEW'") suspend fun clearUnstartedDayItems(goalId: String)
 
     @Query("SELECT * FROM learning_assessments WHERE goalId = :goalId ORDER BY createdAt") suspend fun assessments(goalId: String): List<LearningAssessment>
-    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putAssessment(assessment: LearningAssessment)
+    @Query("""SELECT a.unitId, u.title, a.createdAt, a.score, a.passed, a.feedback, a.evidenceJson
+        FROM learning_assessments AS a JOIN learning_units AS u ON a.unitId = u.id AND a.goalId = u.goalId
+        WHERE a.goalId = :goalId AND a.createdAt >= :start AND a.createdAt < :end
+        ORDER BY a.createdAt DESC, a.rowid DESC LIMIT 30""")
+    fun observeRecentChecks(goalId: String, start: Long, end: Long): Flow<List<LearningCheckRow>>
+    @Query("SELECT * FROM learning_assessments WHERE unitId = :unitId ORDER BY createdAt DESC, rowid DESC LIMIT 1")
+    suspend fun lastAssessment(unitId: String): LearningAssessment?
+    @Query("""UPDATE learning_units SET draftRecall = :recall, draftTransfer = :transfer
+        WHERE id = :unitId AND attempts = :attempt AND status = 'IN_PROGRESS' AND lessonJson = :lessonJson""")
+    suspend fun saveAnswerDraft(unitId: String, attempt: Int, lessonJson: String, recall: String, transfer: String): Int
+    @Insert suspend fun putAssessment(assessment: LearningAssessment)
+    @Transaction suspend fun beginLesson(item: LearningDayItem, before: LearningUnit, after: LearningUnit) {
+        check(getDayItem(item.id) == item && getUnit(before.id) == before && getGoal(item.goalId)?.status == "ACTIVE") {
+            "进度已更新，请重新打开课堂"
+        }
+        updateUnit(after)
+        updateDayItem(item.copy(status = if (item.status in setOf("PLANNED", "NEEDS_REPLAN")) "IN_PROGRESS" else item.status, updatedAt = System.currentTimeMillis()))
+    }
 
-    @Query("SELECT * FROM learning_day_items WHERE unitId=:unitId AND kind != 'REVIEW' AND status NOT IN ('COMPLETED','CANCELLED','SKIPPED') ORDER BY dateIso, createdAt")
+    @Query("SELECT * FROM learning_day_items WHERE unitId=:unitId AND kind != 'REVIEW' AND status NOT IN ('COMPLETED','CANCELLED','SKIPPED') ORDER BY dateIso, createdAt, id")
     suspend fun unfinished(unitId: String): List<LearningDayItem>
+
+    @Query("SELECT * FROM learning_day_items WHERE unitId=:unitId AND kind != 'REVIEW' AND status NOT IN ('CANCELLED','SKIPPED') ORDER BY dateIso, createdAt, id")
+    suspend fun exercises(unitId: String): List<LearningDayItem>
 
     @Query("SELECT * FROM learning_day_items WHERE goalId != :exceptGoal AND status != 'CANCELLED' AND dateIso >= :today")
     suspend fun reserved(exceptGoal: String, today: String): List<LearningDayItem>
 
-    @Transaction suspend fun replacePlan(goal: LearningGoal, units: List<LearningUnit>, items: List<LearningDayItem>) {
+    @Transaction suspend fun replacePlan(expected: LearningGoal, goal: LearningGoal, units: List<LearningUnit>, items: List<LearningDayItem>) {
+        check(expected.id == goal.id && getGoal(goal.id) == expected && expected.status !in setOf("ACTIVE", "COMPLETED", "ARCHIVED")) {
+            "目标已经变化，请刷新后重试"
+        }
         val old = units(goal.id)
-        require(old.all { it.attempts == 0 && it.lessonJson == "{}" }) { "课程已开始，请用调整日程重新分配剩余任务" }
+        require(old.all { it.attempts == 0 && it.lessonJson == "{}" && it.draftRecall.isEmpty() && it.draftTransfer.isEmpty() &&
+            it.status in setOf("LOCKED", "READY") } && allDayItems().filter { it.goalId == goal.id }.all {
+                it.status == "PLANNED" && it.kind == "NEW" && it.completedCount == null && it.reviewedAt == null
+            }) {
+            "课程已开始，请用调整日程重新分配剩余任务"
+        }
         updateGoal(goal)
         old.forEach { deleteUnit(it.id) }
-        units.forEach { insertUnit(it) }
-        putDayItems(items)
+        importUnits(units)
+        importItems(items)
     }
 
     @Transaction suspend fun recordGrade(
@@ -169,10 +243,12 @@ interface LearningDao {
         if (missingGoals.isEmpty()) return
         val ids = missingGoals.map { it.id }.toSet()
         putGoals(missingGoals)
-        putMessages(messages.filter { it.goalId in ids })
-        materials.filter { it.goalId in ids }.forEach { putMaterial(it) }
-        units.filter { it.goalId in ids }.forEach { insertUnit(it) }
-        putDayItems(dayItems.filter { it.goalId in ids })
+        // A corrupt backup may reuse IDs belonging to other goals. Never REPLACE a
+        // parent row here, since SQLite would cascade delete the local history.
+        importMessages(messages.filter { it.goalId in ids })
+        importMaterials(materials.filter { it.goalId in ids })
+        importUnits(units.filter { it.goalId in ids })
+        importItems(dayItems.filter { it.goalId in ids })
         assessments.filter { it.goalId in ids }.forEach { putAssessment(it) }
     }
 
@@ -181,5 +257,42 @@ interface LearningDao {
         putDayItems(after)
     }
 
+    @Update suspend fun updateDayItems(items: List<LearningDayItem>)
+
+    @Query("DELETE FROM learning_day_items WHERE goalId = :goalId")
+    suspend fun clearDraftItems(goalId: String)
+
+    @Transaction suspend fun rebalanceSchedule(
+        before: List<LearningDayItem>, after: List<LearningDayItem>,
+        previousGoals: List<LearningGoal>, goalUpdates: List<LearningGoal>, startingId: String? = null
+    ) {
+        val originals = before.associateBy { it.id }
+        val replacements = after.associateBy { it.id }
+        require(originals.size == before.size && replacements.size == after.size &&
+            originals.all { (id, row) -> row.goalId == startingId ||
+                replacements[id]?.unitId == row.unitId && replacements[id]?.goalId == row.goalId } &&
+            allDayItems().associateBy { it.id } == originals &&
+            allGoals().associateBy { it.id } == previousGoals.associateBy { it.id }) { "日程或目标已变化，请重新计算" }
+        if (startingId != null) {
+            check(previousGoals.any { it.id == startingId && it.status == "READY" } &&
+                goalUpdates.any { it.id == startingId && it.status == "ACTIVE" } &&
+                after.any { it.goalId == startingId } &&
+                before.filter { it.goalId == startingId }.all {
+                    it.status == "PLANNED" && it.kind == "NEW" && it.completedCount == null && it.reviewedAt == null
+                }) { "预览中存在学习进度，已保留原计划" }
+            clearDraftItems(startingId)
+        }
+        val changed = after.filter { it.goalId != startingId && it.id in originals && originals[it.id] != it }
+        val added = after.filter { it.goalId == startingId || it.id !in originals }
+        if (changed.isNotEmpty()) updateDayItems(changed)
+        if (added.isNotEmpty()) importItems(added)
+        if (goalUpdates.isNotEmpty()) updateGoals(goalUpdates)
+    }
+
+    @Insert suspend fun importMessages(rows: List<LearningMessage>)
+    @Insert suspend fun importMaterials(rows: List<LearningMaterial>)
+    @Insert suspend fun importUnits(rows: List<LearningUnit>)
+    @Insert suspend fun importItems(rows: List<LearningDayItem>)
+    @Update suspend fun updateGoals(rows: List<LearningGoal>)
     @Query("DELETE FROM learning_units WHERE id = :unitId") suspend fun deleteUnit(unitId: String)
 }

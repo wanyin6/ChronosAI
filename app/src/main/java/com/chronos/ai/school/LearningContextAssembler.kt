@@ -1,6 +1,7 @@
 package com.chronos.ai.school
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** A bounded, role-specific context without full documents or general chat history. */
@@ -21,11 +22,14 @@ class LearningContextAssembler(private val workspace: LearningMaterialWorkspace)
         question: String,
         maxChars: Int = 5_500
     ): LearningPromptContext = withContext(Dispatchers.IO) {
-        val hits = materials.flatMap { material ->
+        val budget = maxChars.coerceIn(0, 5_500)
+        val hits = materials.filter { it.state == "INDEXED" }.flatMap { material ->
+            ensureActive()
             val text = runCatching { workspace.readExtracted(material.extractedPath) }.getOrDefault("")
-            LearningRetrieval.search(material.id, material.title, text, question, limit = 3, maxChars = maxChars / 2)
-        }.sortedByDescending { it.score }.take(6)
-        val manifest = materials.map { it.id to it.title }
+            ensureActive()
+            LearningRetrieval.search(material.id, material.title, text, question, limit = 3, maxChars = budget / 2)
+                .map { hit -> hit.copy(sourceTier = material.sourceTier, evidenceState = material.evidenceState, publishedDate = material.publishedDate) }
+        }
         val roleRules = when (role) {
             LearningAgentRole.PLANNER -> "只负责拆分目标和估算工作量，不授予学会状态。"
             LearningAgentRole.TEACHER -> "只讲当前小课，先给短讲解，再安排主动回忆和迁移练习。"
@@ -36,9 +40,8 @@ class LearningContextAssembler(private val workspace: LearningMaterialWorkspace)
             append("目标：").append(goal.title).append('\n')
             append("预期结果：").append(goal.outcome).append('\n')
             append("当前角色：").append(roleRules).append('\n')
-        }.take(maxChars / 3)
-        val body = LearningRetrieval.buildPromptContext(manifest, hits, maxChars - header.length)
-        val included = hits.filter { body.contains(it.materialId + " · " + it.title.take(100) + " · " + it.locator + "]\n" + it.excerpt.trim()) }
-        LearningPromptContext(goal.id, role, header + body, included)
+        }.take(budget / 3)
+        val body = LearningRetrieval.excerpts(hits, budget - header.length)
+        LearningPromptContext(goal.id, role, header + body.text, body.hits)
     }
 }

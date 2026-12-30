@@ -27,7 +27,7 @@
     python chronos_desktop.py
     python -m unittest discover -v
 
-Windows 图形环境下，测试前在 PowerShell 设定 `$env:CHRONOS_TEST_TK='1'` 可以多跑两个隐藏窗口测试。若要联测 Android 同一份 Kotlin 客户端和 Python 桌面端，将 `CHRONOS_DESKTOP_PYTHON` 指向该环境下的 python.exe，再从仓库根目录运行 `.\gradlew.bat testDebugUnitTest --tests '*ComputerClassTest'`。测试使用本地回环和一次性证书。
+Windows 图形环境下，测试前在 PowerShell 设定 `$env:CHRONOS_TEST_TK='1'` 可以多跑四个隐藏窗口测试。若要联测 Android 同一份 Kotlin 客户端和 Python 桌面端，将 `CHRONOS_DESKTOP_PYTHON` 指向该环境下的 python.exe，再从仓库根目录运行 `.\gradlew.bat testDebugUnitTest --tests '*ComputerClassTest'`。测试使用本地回环和一次性证书。
 
 构建 Windows 便携程序可在本目录运行以下命令。产物位于 dist 目录，分发时须附依赖许可证。可选的图标步骤需要单独安装 Pillow，运行程序无需 Pillow。
 

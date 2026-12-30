@@ -1,19 +1,28 @@
 # Chronos AI 使用指南
 
-[返回首页](../README.md) · [下载 v1.5.1](https://github.com/wanyin6/ChronosAI/releases/tag/v1.5.1)
+[返回首页](../README.md) · [下载 v1.6.0 正式版](https://github.com/wanyin6/ChronosAI/releases/tag/v1.6.0)
 
 ## 安装与升级
 
-在发布页的 Assets 下选择 `ChronosAI-v1.5.1-release.apk`（通用版，支持全部四个 ABI），或体积更小的 `ChronosAI-v1.5.1-arm64-release.apk`（仅限主流 `arm64-v8a` 手机）。Source code 是源码压缩包。首次安装时，Android 可能要求为下载文件的浏览器或文件管理器开启安装权限。
+在发布页的 Assets 里选一个适合手机的安装包。Source code 是源代码压缩包。首次安装时，Android 可能要求为下载文件的浏览器或文件管理器开启安装权限。
 
-公开签名版 v1.1 至 v1.5.0 可覆盖升级到 v1.5.1。建议先备份。
+| 适用设备 | 安装包 |
+| --- | --- |
+| 大多数新款 Android 手机 | [arm64 版](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.0/ChronosAI-v1.6.0-arm64-release.apk) |
+| 不确定手机架构、32 位 Android 或 x86 设备 | [通用版](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.0/ChronosAI-v1.6.0-release.apk) |
+| Windows x64，选装 | [电脑课堂便携包](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.0/ChronosDesktop-v1.6.0-windows.zip)，解压后运行 ChronosDesktop.exe。未使用 Windows 代码签名，请核对下载来源与校验值 |
 
-**体验版用户**　v1.6.0 是本地体验版，包名为 `com.chronos.ai.preview`，可与正式版共存。同一体验证书签名的旧体验版可以覆盖升级。建议在旧版本先做一次手动备份。若要试用正式版中的数据，可将旧版导出的备份导入体验版。旧版可能无法识别新版的记忆状态和草稿字段。恢复前请仔细阅读下方的数据与备份说明。
+**从正式版升级**　公开签名版 v1.1 至 v1.5.1 可直接覆盖安装 v1.6.0。包名为 `com.chronos.ai`，版本码 24。建议先手动导出备份，保留原始附件。不要先卸载旧版。
+
+**从体验版迁移**　体验版使用 `com.chronos.ai.preview`，安装正式版后两个应用可以并存，数据不会自动合并。若有需要，请分别导出两个应用的 JSON 备份，在正式版「设置 → 数据」恢复体验版备份。恢复会替换正式版的普通待办、课表和聊天。同编号学习目标保留正式版进度。请先确认备份和附件齐全，再决定是否恢复。API Key、教务会话、下载的本地模型和资料原件需单独处理。
 
 若系统提示签名冲突，先确认旧版来源。开发调试版签名不同，卸载前请导出并核实备份，另存原始文档。卸载会清除应用私有数据。
 
 | 核验项目 | SHA-256 |
 | --- | --- |
+| v1.6.0 通用发布 APK | `2d93bc5d5dee2856230db94977cd1fb65986ce4d8fc548f0b2ebcb2e7e58bf8b` |
+| v1.6.0 arm64 发布 APK | `7ec378cfd90b7e7fbccb393e3aea54df3a21c4b4cad02c9367169cca862b8370` |
+| v1.6.0 Windows x64 电脑课堂 ZIP | `1fa88cd1ea73fe8705e967f9a8f9c4f198b82fd291593b424892462a56a0aea2` |
 | v1.5.1 通用发布 APK | `483a99bffc02883121c5a0cc9f616f358f29ddfa0c00cf248afcbea0c6be362d` |
 | v1.5.1 arm64 发布 APK | `3c6dd7bbf5899b099cc35cb062217de13185e8a2dd815a9af63f616e6d494522` |
 | v1.5.0 通用发布 APK | `cb2d68fa3c883b4915dcb3bb62f66bb605d40e3d9c83028bdb9bfc69d931236e` |
@@ -25,13 +34,13 @@
 | v1.4 发布 APK | `a2aca9d72176e672e240cda72ae341ded9aab9c12655cc9a3c0e4b4e3df87ef0` |
 | v1.3 发布 APK | `caa6779c463f135335abd79e359c6c953bc096468321a933d66b1c0574ccd3d7` |
 | v1.2 发布 APK | `b531a359e4a990e0500f79685c7f9b9638ef68a42cc46a3464570cef1f665411` |
-| v1.1 至 v1.5.1 发布签名证书 | `4bc38d8858a3b48a6b2e2056e5a1cdd77c39e4fcec747af5990cd1d9868ba28c` |
+| v1.1 至 v1.6.0 发布签名证书 | `4bc38d8858a3b48a6b2e2056e5a1cdd77c39e4fcec747af5990cd1d9868ba28c` |
 
-Windows 可用 `Get-FileHash .\ChronosAI-v1.5.1-release.apk` 核对文件。已安装 Android SDK Build Tools 的用户可用 `apksigner verify --print-certs ChronosAI-v1.5.1-release.apk` 核对证书。
+Windows 可用 `Get-FileHash .\ChronosAI-v1.6.0-release.apk` 核对文件。已安装 Android SDK Build Tools 的用户可用 `apksigner verify --print-certs ChronosAI-v1.6.0-release.apk` 核对证书。
 
 ## 一节课怎么开始
 
-以下步骤适用于 v1.6 体验版。v1.5.1 也能创建目标、进入课堂、导出离线答题页和备份学习数据。
+以下步骤适用于 v1.6.0。已有课程会保留旧的到期日，在后续检验中逐步更新复习间隔。
 
 1. **准备模型。** 在「设置 → 助手」填写兼容 OpenAI 的 API 地址、密钥和模型名并测试，或先下载本地模型。只需配置一个模型。资料检索、教学、评分和补充讲解可能分别产生调用费用。
 2. **描述目标。** 在「学校」说「我想在下次四级前提高听力，长句跟不上」。老师根据已有信息追问。课表、资料和每天固定的学习时段都是可选的。非学生可以只录工作待办。希望严格离线时请选择已下载的本地模型，并关闭全局公开搜索。

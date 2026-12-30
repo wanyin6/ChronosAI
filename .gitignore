@@ -13,6 +13,15 @@
 !/app/build.gradle.kts
 !/app/proguard-rules.pro
 !/app/src/
+!/desktop/
+/desktop/__pycache__/
+/desktop/dist/
+/desktop/build/
+/desktop/*.spec
+/desktop/*.exe
+/desktop/*.ico
+/desktop/*.zip
+/desktop/.venv/
 **/local.properties
 **/.env*
 **/*.keystore

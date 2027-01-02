@@ -10,9 +10,9 @@
 [![Android CI](https://github.com/wanyin6/ChronosAI/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/wanyin6/ChronosAI/actions/workflows/android.yml)
 [![非商业使用](https://img.shields.io/badge/License-Noncommercial-6751a4)](LICENSE)
 
-### [Chronos AI v1.6.0 · 正式版](https://github.com/wanyin6/ChronosAI/releases/tag/v1.6.0)
+### [Chronos AI v1.6.1 · 正式版](https://github.com/wanyin6/ChronosAI/releases/tag/v1.6.1)
 
-[Android arm64 版](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.0/ChronosAI-v1.6.0-arm64-release.apk)　·　[Android 通用版](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.0/ChronosAI-v1.6.0-release.apk)　·　[Windows 电脑课堂](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.0/ChronosDesktop-v1.6.0-windows.zip)
+[Android arm64 版](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.1/ChronosAI-v1.6.1-arm64-release.apk)　·　[Android 通用版](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.1/ChronosAI-v1.6.1-release.apk)　·　[Windows 电脑课堂 v1.6.0](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.0/ChronosDesktop-v1.6.0-windows.zip)
 
 [版本记录](CHANGELOG.md)　·　[课表模板](course-template.csv)　·　[使用指南](docs/guide.md)　·　[反馈问题](https://github.com/wanyin6/ChronosAI/issues/new/choose)
 
@@ -26,7 +26,7 @@
 
 大多数新手机可选 arm64 版。不确定手机架构时请下载通用版。Windows x64 电脑课堂是可选配套工具，使用前需要先在手机上打开一节课。
 
-| 你想做的事 | 在 v1.6.0 里怎么做 |
+| 你想做的事 | 在 v1.6.1 里怎么做 |
 | --- | --- |
 | 看看新目标能否排下 | 在七天预览点选日期，检查各项练习。预览会说明有哪些已确认的新课需要移动 |
 | 卡在一个步骤 | 点「再讲简单点」或「换个例子」，有步骤的课程还可以练习还原顺序 |
@@ -38,7 +38,7 @@
 
 ## 第一次使用
 
-1. **安装**　下载上方的 `-release.apk`。Android 8.0 及以上可用，普通提醒无需 Root。从 GitHub 签名版 v1.1 至 v1.5.1 可直接覆盖升级到 v1.6.0，建议先备份。独立体验版需要手动迁移数据。[开发版迁移与签名核验](docs/guide.md#安装与升级)
+1. **安装**　下载上方的 `-release.apk`。Android 8.0 及以上可用，普通提醒无需 Root。从 GitHub 签名版 v1.1 至 v1.6.0 可直接覆盖升级到 v1.6.1，建议先备份。独立体验版需要手动迁移数据。[开发版迁移与签名核验](docs/guide.md#安装与升级)
 2. **配置模型**　使用云端时填入兼容 OpenAI 的接口地址、API Key 和模型名，测试连接。也可以选择本地模型。复杂课件和结构化评分建议使用擅长长文本与 JSON 的模型。
 3. **导入课表（可选）**　在「设置 → 日程」核对开学日期，进入「课表导入 → 多校通用」，设置本校作息，选择 XLSX、CSV、TSV 或粘贴整张表。确认会替换现有课表，请先备份。
 4. **检查提醒**　开启通知，检查精确闹钟和全屏提醒权限。先锁屏测试一次，再用于考试或重要截止日。

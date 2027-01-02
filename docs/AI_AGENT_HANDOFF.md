@@ -102,12 +102,12 @@ python -m unittest discover -s desktop -p 'test_*.py' -v
 
 - Release https://github.com/wanyin6/ChronosAI/releases/tag/v1.6.0
 - Tag / origin main / release commit 079083537e79212193f269920838221988e770d5
-- package com.chronos.ai，versionName1.6.0，versionCode24。下一个 release 至少 versionCode25，沿用原正式签名证书，不得重新生成证书。
+- package com.chronos.ai，versionName1.6.0，versionCode24。本次正式版递增至 v1.6.1 / versionCode25，沿用原正式签名证书。
 - GitHub main 和 tag 两个 CI 都通过，云端 test 各 172 项、0 skipped、0 failed。23 suites，含 Kotlin/desktop 互操作。
 - Windows 测试12项通过，含隐藏窗口。APP 无 Windows 代码签名。
 - 通用 APK 含 arm64-v8a、armeabi-v7a、x86、x86_64。16 KB 对齐、签名 v2/v3、SHA256 复核过。
 - 172 JVM、真机旧版迁移等结果不代表最终 v1.6 APK 的 UI 和跨设备操作实测。此前隔离 preview app 只真机验证 Room v5 到 v7 migration，Android17 之后 ADB 断开。
-- 最后 lintRelease 有 0 error、11 warnings。查看完整 report 后逐条核实，不要笼统抑制所有 warning。
+- v1.6.0 lintRelease 有 0 error、11 warnings。当前 v1.6.1 lintRelease 有 0 error、11 warnings。
 
 发布新功能时先本地测试和正式包验证，再让远端 CI 与 tag 运行，核实分支和 tag 指向同一 commit。正式附件都从 GitHub 公共链接重新下载和检查 checksum。不得删除 v1.6 历史或 force push。开发包 com.chronos.ai.preview 不得冒充 release。
 
@@ -134,22 +134,19 @@ README.md → CHANGELOG.md → docs/guide.md → docs/ai-school-design.md → �
 
 优先查看最新架构 owner 和同目录 tests，不要先导出成千上万行源代码。写完每阶段文档后，别的 Agent 应能在没有本轮聊天记录情况下明白**哪两个 bug、现在怎么办、哪些功能现有、真实测试局限，以及新 UI 的产品方向**。
 
-## v1.6.0 后的开发进度
+## v1.6.1 · 本地正式发布记录
 
-删除整目标使用 Room 事务和外键级联。单次移除使用带状态条件的 SQL，避免覆盖并发作答。已补 LearningRoomTest，等待最终回归。
+- Android 自动测试 177 项，0 failed、0 error、0 skipped，设置 CHRONOS_DESKTOP_PYTHON 后包含 Python/TLS/QR 互操作测试。
+- assembleRelease 通用包包含 arm64-v8a、armeabi-v7a、x86、x86_64。正式包签名 v2/v3。通用包与 arm64 包的 16KB zipalign、package、version、hash 均在本机复核。
+- lintRelease 通过，0 errors、11 warnings。Windows 电脑课堂保持 v1.6.0，不冒充为此 Android 修复包的新版。
+- 学习首页突出下一课并增加可编辑的目标示例。整目标永久删除要二次确认。单次新课只有在未开始且没有完成量时能移除。通过单条条件 UPDATE 防止竞态误删。可按目标恢复未掌握单元的取消记录。
+- API 调用关闭 OkHttp 连接失败自动重发。connection reset、EOF 和 socket timeout 保留已有文本或明确标记未完成，不把未完整结构化输出转换成学习计划。增加 HTTP/1.1 非流式兼容开关，共享配置对云端聊天和学校模型生效。
+- SchoolComposeTest 覆盖移除、取消删除、恢复和永久删除。MockWebServer 收完 POST 后断连，测得只收到一次请求。
+- 真实 API 服务商是否计费、真实接口表现、手机新版触控、通知实际响铃和局域网 Wi-Fi 配对未实测。旧版本到 v1.6.0 的设备 Room 升级验证不等于 v1.6.1 实机验收。
+- 用户后续 UI 大改需求仍未整体完成，当前仅对学校首页和课堂入口做了一轮调整。新体验要继续核对首次配置、网络失败恢复、普通待办、设置页面、小屏与大字。
 
-接口处理已增加 HTTP/1.1 非流式兼容选项，关闭 OkHttp 自动重连重发，识别包装异常、EOF 和真实读取超时。HTTP 状态重试与参数兼容仍单独处理。
+## 本地阶段性提交
 
-学习首页新增本地样例预填、基于当前目标与解锁条件的下一课、主按钮和云端兼容开关。计划行移除与补记分开，避免窄屏遮挡。
-
-七日视图支持移除未来未开始的新课。撤销入口按目标显示已移除安排，恢复时使用原日项快照和全局重排事务。
-
-阶段回归 176 项通过。追加 MockWebServer 的服务端收完 POST 后断开测试，并将新目标输入框前移，需重新统计。
-
-### 代码提交 ee52797
-
-arm64 独立体验包 com.chronos.ai.preview，版本 1.6.0-local-preview (24)。运行 testDebugUnitTest、assembleDebug，23 个套件共 177 项通过，0 失败、0 错误、0 跳过。SchoolComposeTest 覆盖单次移除与恢复、取消删除、永久删除和课表联动。CloudRelayTest 的模拟服务收到完整 POST 后断连，实测收到一次，另行断言异常不重试。学习规划只展示可解析回复片段，普通聊天把已收到的可见文字附在失败记录里。
-
-未验证真实中转站、真机操作与计费。下一步优先检查兼容模式与默认模式在同一服务商的表现、恢复被移除的唯一前置课、大字与横屏。首页已经调整，首次配置、课堂、普通待办和设置的整体视觉改版仍待推进。不要从旧交接记录推断当前发布状态。
-
-lintDebug 通过，0 错误、12 警告。体验包通过 APK v2 签名验证。未发布到 GitHub。
+- ee52797 学习页面操作和云端连接修复。
+- 9c793e4 中文公开 Agent 交接文档与操作指南。
+- 正式发布号、SHA 与远端状态在最终发布后续补。

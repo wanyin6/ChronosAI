@@ -1,6 +1,6 @@
 # Chronos AI 使用指南
 
-[返回首页](../README.md) · [下载 v1.6.0 正式版](https://github.com/wanyin6/ChronosAI/releases/tag/v1.6.0)
+[返回首页](../README.md) · [下载 v1.6.1 正式版](https://github.com/wanyin6/ChronosAI/releases/tag/v1.6.1)
 
 ## 安装与升级
 
@@ -8,11 +8,11 @@
 
 | 适用设备 | 安装包 |
 | --- | --- |
-| 大多数新款 Android 手机 | [arm64 版](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.0/ChronosAI-v1.6.0-arm64-release.apk) |
-| 不确定手机架构、32 位 Android 或 x86 设备 | [通用版](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.0/ChronosAI-v1.6.0-release.apk) |
+| 大多数新款 Android 手机 | [arm64 版](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.1/ChronosAI-v1.6.1-arm64-release.apk) |
+| 不确定手机架构、32 位 Android 或 x86 设备 | [通用版](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.1/ChronosAI-v1.6.1-release.apk) |
 | Windows x64，选装 | [电脑课堂便携包](https://github.com/wanyin6/ChronosAI/releases/download/v1.6.0/ChronosDesktop-v1.6.0-windows.zip)，解压后运行 ChronosDesktop.exe。未使用 Windows 代码签名，请核对下载来源与校验值 |
 
-**从正式版升级**　公开签名版 v1.1 至 v1.5.1 可直接覆盖安装 v1.6.0。包名为 `com.chronos.ai`，版本码 24。建议先手动导出备份，保留原始附件。不要先卸载旧版。
+**从正式版升级**　公开签名版 v1.1 至 v1.6.0 可直接覆盖安装 v1.6.1。包名为 `com.chronos.ai`，版本码 25。建议先手动导出备份，保留原始附件。不要先卸载旧版。
 
 **从体验版迁移**　体验版使用 `com.chronos.ai.preview`，安装正式版后两个应用可以并存，数据不会自动合并。若有需要，请分别导出两个应用的 JSON 备份，在正式版「设置 → 数据」恢复体验版备份。恢复会替换正式版的普通待办、课表和聊天。同编号学习目标保留正式版进度。请先确认备份和附件齐全，再决定是否恢复。API Key、教务会话、下载的本地模型和资料原件需单独处理。
 
@@ -20,6 +20,8 @@
 
 | 核验项目 | SHA-256 |
 | --- | --- |
+| v1.6.1 通用发布 APK | `F82545B02A78E76F86EB74F42D2B860FA0C916FABA9B5CF275F752B5F123DB01` |
+| v1.6.1 arm64 发布 APK | `9DABFFA78AC08ED11A8817D4EFDC55CBEC3651D7DB1637F871CC721F152977B3` |
 | v1.6.0 通用发布 APK | `2d93bc5d5dee2856230db94977cd1fb65986ce4d8fc548f0b2ebcb2e7e58bf8b` |
 | v1.6.0 arm64 发布 APK | `7ec378cfd90b7e7fbccb393e3aea54df3a21c4b4cad02c9367169cca862b8370` |
 | v1.6.0 Windows x64 电脑课堂 ZIP | `1fa88cd1ea73fe8705e967f9a8f9c4f198b82fd291593b424892462a56a0aea2` |
@@ -40,7 +42,7 @@ Windows 可用 `Get-FileHash .\ChronosAI-v1.6.0-release.apk` 核对文件。已�
 
 ## 一节课怎么开始
 
-以下步骤适用于 v1.6.0。已有课程会保留旧的到期日，在后续检验中逐步更新复习间隔。
+以下步骤适用于 v1.6.1。已有课程会保留旧的到期日，在后续检验中逐步更新复习间隔。
 
 1. **准备模型。** 在「设置 → 助手」填写兼容 OpenAI 的 API 地址、密钥和模型名并测试，或先下载本地模型。只需配置一个模型。资料检索、教学、评分和补充讲解可能分别产生调用费用。
 2. **描述目标。** 在「学校」说「我想在下次四级前提高听力，长句跟不上」。老师根据已有信息追问。课表、资料和每天固定的学习时段都是可选的。非学生可以只录工作待办。希望严格离线时请选择已下载的本地模型，并关闭全局公开搜索。
@@ -56,7 +58,7 @@ Windows 可用 `Get-FileHash .\ChronosAI-v1.6.0-release.apk` 核对文件。已�
 
 **离线传文件。** 到答题区展开离线工具，导出 HTML。在浏览器打开文件，填写两题并下载 JSON。手机进入同一节课，选择「导入电脑答案」。v1.6 会先显示电脑答案供核对，需要时可以保留手机草稿。导出文件只适用于本次课堂，换题后需要重新导出。浏览器禁用本机存储时，关闭页面前务必手动保存文件。
 
-## 调整学习安排（开发版）
+## 调整学习安排
 
 想删一节还没开始的新课时，在当天清单或未来七日中选择「移除这次安排」。要重新安排，在本目标下展开「已移除的安排」恢复。已掌握单元不再显示恢复入口。移除某个单元唯一的新课可能让后续课程暂时无法解锁，恢复该节后可继续。
 
@@ -64,7 +66,7 @@ Windows 可用 `Get-FileHash .\ChronosAI-v1.6.0-release.apk` 核对文件。已�
 
 ## 模型没有响应怎么办
 
-开发版遇到连接重置，可在学习页点「云端接口」打开兼容模式，手动发送一次短问题。此模式也影响普通云端聊天，改用 HTTP/1.1 并等待完整回答，等待时可能没有逐字输出。开关本身不会发请求。若仍失败，请核对 HTTPS 地址、模型名和服务商日志。断开时服务商可能已收到请求，先查用量再决定是否重试。
+遇到连接重置，可在学习页点「云端接口」打开兼容模式，手动发送一次短问题。此模式也影响普通云端聊天，改用 HTTP/1.1 并等待完整回答，等待时可能没有逐字输出。开关本身不会发请求。若仍失败，请核对 HTTPS 地址、模型名和服务商日志。断开时服务商可能已收到请求，先查用量再决定是否重试。
 
 - 等待时可查看当前阶段和用时，并可停止。遇到截断或连接中断，先检查已保存的输入和任务卡，再决定是否重试。停止等待无法撤回服务商已收到的内容或费用。
 - 部分中转站不支持流式用量统计。应用会在收到明确的参数拒绝后先去掉相关选项，必要时改用普通 JSON。请检查接口地址、模型名、用量限制和模型的结构化输出能力。

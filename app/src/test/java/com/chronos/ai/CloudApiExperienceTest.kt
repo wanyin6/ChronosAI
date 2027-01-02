@@ -6,12 +6,21 @@ import com.chronos.ai.ai.redactSecret
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
+import java.net.SocketException
 
 class CloudApiExperienceTest {
+    @Test fun interruptedRelayCannotReplayRequests() {
+        assertFalse(isRetryableCloudFailure(IOException("network", SocketException("Connection reset"))))
+        assertFalse(isRetryableCloudFailure(IOException("unexpected end of stream")))
+        assertFalse(isRetryableCloudFailure(java.net.SocketTimeoutException("timeout")))
+        assertFalse(com.chronos.ai.data.remote.OpenAiClientFactory.createOkHttpClient().retryOnConnectionFailure)
+    }
+
     @Test fun retryableFailuresAreLimitedToTransientCloudConditions() {
         assertTrue(isRetryableCloudFailure(IOException("请求过于频繁或额度不足，请稍后重试 (HTTP 429)")))
         assertTrue(isRetryableCloudFailure(IOException("服务商返回错误 HTTP 503")))
         assertTrue(isRetryableCloudFailure(IOException("请求超时，请检查网络")))
+        assertFalse("Connection reset might already be billed", isRetryableCloudFailure(SocketException("Connection reset")))
         assertFalse(isRetryableCloudFailure(IOException("API Key 无效或已过期 (HTTP 401)")))
         assertFalse(isRetryableCloudFailure(IOException("接口地址或模型名不存在 (HTTP 404)")))
         assertFalse(isRetryableCloudFailure(IllegalArgumentException("bad request")))

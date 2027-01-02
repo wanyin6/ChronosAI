@@ -139,7 +139,12 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
                         _state.update { it.copy(streamedCharacters = output.length, streamPreview = streamedJsonString(output, "reply").take(1_500)) }
                     }
                 )
-                    .onFailure { error -> _state.update { it.copy(error = error.message ?: "老师暂时没有回应") } }
+                    .onFailure { error ->
+                        _state.update {
+                            val fragment = if (it.streamPreview.isNotBlank()) "\n\n老师的回复片段（未生成计划）\n" + it.streamPreview else ""
+                            it.copy(error = (error.message ?: "老师暂时没有回应") + fragment)
+                        }
+                    }
             } catch (_: CancellationException) {
                 throw CancellationException()
             } catch (error: Throwable) {
@@ -187,6 +192,26 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
         }
     }
 
+    fun deleteGoal(id: String) {
+        val before = _state.value
+        if (before.busy || before.goals.none { it.id == id }) return
+        launchWork {
+            _state.update { it.copy(busy = true, stage = "正在删除学习目标及其数据", error = null) }
+            try {
+                val message = engine.deleteGoal(id)
+                val latest = _state.value
+                val next = latest.goals.firstOrNull { it.id != id }?.id
+                if (latest.selectedGoalId == id) bindGoal(next)
+                _state.update { it.copy(notice = message) }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                _state.update { it.copy(error = error.message ?: "学习目标删除失败") }
+            } finally {
+                _state.update { it.copy(busy = false, busySinceMillis = 0L, stage = "") }
+            }
+        }
+    }
+
     fun adjust() = runWithStage("重新计算每天的学习量") { id ->
         val message = engine.reflow(id)
         _state.update { it.copy(notice = message) }
@@ -202,6 +227,7 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
         _state.update { it.copy(notice = notice) }
     }
 
+    fun setCompatibility(enabled: Boolean) = viewModelScope.launch { engine.setCompatibility(enabled) }
     fun toggleSearch() = engine.toggleSearch(viewModelScope)
 
     fun confirmPlan() = runWithStage("启动课程并平衡所有目标") { id ->
@@ -338,6 +364,27 @@ class LearningSchoolViewModel(private val engine: LearningSchoolEngine) : ViewMo
                 if (error is CancellationException) throw error
                 _state.update { it.copy(error = error.message ?: "补记失败") }
             } finally { _state.update { it.copy(busy = false, busySinceMillis = 0L, stage = "") } }
+        }
+    }
+
+    fun restoreItem(row: com.chronos.ai.school.LearningDayItem) = runWithStage("恢复学习安排") { id ->
+        val result = engine.restoreItem(id, row)
+        _state.update { it.copy(notice = result) }
+    }
+
+    fun removePlannedItem(itemId: String) {
+        if (_state.value.busy) return
+        launchWork {
+            _state.update { it.copy(busy = true, stage = "正在移除这次学习安排", error = null) }
+            try {
+                val result = engine.removePlannedItem(itemId)
+                _state.update { it.copy(notice = result) }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                _state.update { it.copy(error = error.message ?: "未能移除这次任务") }
+            } finally {
+                _state.update { it.copy(busy = false, busySinceMillis = 0L, stage = "") }
+            }
         }
     }
 

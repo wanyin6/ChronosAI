@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -119,6 +120,8 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
     var confidence by rememberSaveable(active?.dayItemId) { mutableIntStateOf(70) }
     var partialItem by remember { mutableStateOf<LearningDayItem?>(null) }
     var partialCount by rememberSaveable { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<LearningGoal?>(null) }
+    var deleteItemTarget by remember { mutableStateOf<LearningDayItem?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         viewModel.addMaterial(chatAttachment(context, uri))
@@ -126,17 +129,25 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
     BackHandler(enabled = active != null || state.busy) {
         if (state.busy) viewModel.cancelCurrent() else viewModel.closeLesson()
     }
+    var showConnection by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    LaunchedEffect(active?.worksheetId, state.selectedGoalId, state.lastGrade, state.error) {
-        if (active != null || state.lastGrade != null || state.error != null) listState.scrollToItem(0)
+    LaunchedEffect(active?.worksheetId, state.selectedGoalId, state.lastGrade, state.error, showConnection) {
+        listState.scrollToItem(0)
     }
     Scaffold(topBar = {
         Column {
-            TopAppBar(title = { Text("AI 学校", fontWeight = FontWeight.Bold) }, actions = {
-                if (active != null) TextButton(onClick = viewModel::closeLesson, enabled = !state.busy) { Text("返回") }
-                else IconButton(enabled = !state.busy, onClick = { picker.launch(arrayOf("*/*")) }) {
-                    Icon(Icons.Default.AttachFile, "上传资料")
+            TopAppBar(title = { Text(if (active == null) "学习" else "课堂", fontWeight = FontWeight.Bold) }, actions = {
+                if (active == null) state.goals.firstOrNull { it.id == state.selectedGoalId }?.let { current ->
+                    IconButton({ deleteTarget = current }, enabled = !state.busy) {
+                        Icon(Icons.Default.DeleteOutline, "删除此学习目标")
+                    }
                 }
+                if (active != null) TextButton(onClick = viewModel::closeLesson, enabled = !state.busy) { Text("返回") }
+                if (!state.config.useLocalModel) {
+                    TextButton({ showConnection = !showConnection }) {
+                        Text(if (state.config.relayCompatibility) "兼容模式" else "云端接口")
+                    }
+                } else TextButton(onSetup) { Text("本地模型") }
             })
             if (state.busy) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -151,6 +162,17 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
     }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), state = listState,
             verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
+            if (!state.config.useLocalModel && (showConnection || state.error != null)) item {
+                Card { Column(Modifier.padding(16.dp)) {
+                    Text(state.config.modelName.ifBlank { "未选择模型" }, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("接口兼容模式", Modifier.weight(1f))
+                        Switch(state.config.relayCompatibility, { viewModel.setCompatibility(it) }, enabled = !state.busy)
+                    }
+                    Text("连接重置时可试用。下次请求使用 HTTP/1.1，一次返回完整回答。切换不会发送请求。", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onSetup) { Text("检查接口设置") }
+                } }
+            }
             if (state.busy && state.streamPreview.isNotBlank()) item { Text(state.streamPreview) }
             state.error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
             state.notice?.let { message -> item { Text(message) } }
@@ -181,12 +203,24 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
                 }
             }
             if (goal?.status != "ACTIVE") {
-                if (state.snapshot.messages.isEmpty()) item {
-                    Text("你想学会什么？", style = MaterialTheme.typography.headlineMedium)
-                    Text("比如，下一次四级我想考到 550 分，听力最弱。")
+                if (state.snapshot.messages.isEmpty() && goal?.status != "READY") item {
+                    Card(shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                        Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("新学习目标", style = MaterialTheme.typography.labelLarge)
+                            Text("你想学会什么？", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                            Text("说说你想达到的水平。我会结合课表和待办安排每天的学习量，等你确认后再开课。")
+                        }
+                    }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("备考四级" to "下次四级想考到 550 分，我的听力最弱。", "学编程" to "我想从零开始用 Python 做一个记账工具。", "准备面试" to "我想在三周内准备好第一次求职面试。").forEach { (label, sample) ->
+                            OutlinedButton({ composer = sample }, enabled = !state.busy && composer.isBlank()) { Text(label) }
+                        }
+                    }
                 }
                 item { ConversationCard(state.snapshot.messages) }
                 item {
+                    Composer(composer, state.busy, state.stage, state.streamedCharacters, { composer = it },
+                        { viewModel.sendMessage(composer); composer = "" }, { picker.launch(arrayOf("*/*")) })
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("自动搜索公开资料 · 全局联网", Modifier.weight(1f))
                         Switch(state.config.webSearchEnabled, { viewModel.toggleSearch() }, enabled = !state.busy)
@@ -194,8 +228,6 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
                     Text(if (state.config.useLocalModel) "上传资料保存在本机。开启搜索后会向外部搜索服务发送经处理的关键词。"
                         else "上传资料保存在本机。云端模型会收到相关摘录，关闭公开搜索仅停止网页检索。",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Composer(composer, state.busy, state.stage, state.streamedCharacters, { composer = it },
-                        { viewModel.sendMessage(composer); composer = "" }, { picker.launch(arrayOf("*/*")) })
                     if (state.error != null) state.snapshot.messages.lastOrNull { it.role == "user" }?.let { last ->
                         TextButton({ composer = last.content }) { Text("重新编辑上条消息") }
                     }
@@ -204,10 +236,26 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
             if (goal != null) {
                 val units = state.snapshot.units
                 if (goal.status == "ACTIVE") item {
-                    Text(goal.title, style = MaterialTheme.typography.headlineSmall)
-                    val passed = units.count { it.status == "MASTERED" }
-                    LinearProgressIndicator({ passed.toFloat() / units.size.coerceAtLeast(1) }, Modifier.fillMaxWidth())
-                    Text("已掌握 $passed / " + units.size + " 个单元")
+                    val queue = state.snapshot.todayItems
+                    val blocked = lessonBlocks(queue, units)
+                    val next = queue.filter { it.id !in blocked && it.status != "COMPLETED" }
+                        .minByOrNull { when { it.status == "IN_PROGRESS" -> 0; it.status == "PARTIAL" -> 1; it.kind == "REVIEW" -> 2; else -> 3 } }
+                    Card(shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(goal.title, style = MaterialTheme.typography.labelLarge)
+                            Text(next?.let { row -> units.firstOrNull { it.id == row.unitId }?.title } ?: if (queue.any { it.id in blocked }) "先核对前面的任务" else "今天的学习已安排妥当",
+                                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                            if (next != null) {
+                                Text(next.quantifiableTarget.ifBlank { "完成本节并通过检验" } + " · 约 " + next.durationMinutes + " 分钟")
+                                Button({ viewModel.startLesson(next.id) }, Modifier.fillMaxWidth(), enabled = !state.busy) {
+                                    Text(when { next.status == "IN_PROGRESS" -> "继续上课"; next.status == "PARTIAL" -> "开始补漏"; next.kind == "REVIEW" -> "闭卷复习"; next.dateIso < LocalDate.now().toString() -> "补上这节课"; else -> "开始今天的学习" })
+                                }
+                            }
+                            val passed = units.count { it.status == "MASTERED" }
+                            LinearProgressIndicator({ passed.toFloat() / units.size.coerceAtLeast(1) }, Modifier.fillMaxWidth())
+                            Text("已掌握 $passed / " + units.size + " 个单元")
+                        }
+                    }
                     if (state.goals.count { it.status == "ACTIVE" } > 1) {
                         val loads = state.dailyLoads
                         Text("全部目标今天还需约 ${loads.sumOf { it.minutes }} 分钟 · ${loads.sumOf { it.reviews }} 项复习", style = MaterialTheme.typography.titleSmall)
@@ -225,11 +273,21 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
                     val rows = state.snapshot.todayItems.sortedByDescending { it.kind == "REVIEW" }
                     if (rows.isEmpty()) Text("今天暂无任务，可在下方查看路线。")
                     else TodayLearningCard(rows, lessonBlocks(rows, units), { id -> units.firstOrNull { it.id == id }?.title ?: "学习单元" },
-                        viewModel::startLesson, viewModel::markItem, { partialItem = it; partialCount = "" })
+                        viewModel::startLesson, viewModel::markItem, { partialItem = it; partialCount = "" },
+                        onDelete = { deleteItemTarget = it })
                     state.calendarNote?.let { note ->
                         var details by rememberSaveable { mutableStateOf(false) }
                         TextButton({ details = !details }) { Text(if (details) "收起日程说明" else "查看自动核算结果") }
                         if (details) Text(note, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (state.snapshot.removed.isNotEmpty()) {
+                        var open by rememberSaveable(goal.id) { mutableStateOf(false) }
+                        TextButton({ open = !open }) { Text("已移除的安排 · " + state.snapshot.removed.size) }
+                        if (open) state.snapshot.removed.forEach { row ->
+                            OutlinedButton({ viewModel.restoreItem(row) }, enabled = !state.busy) {
+                                Text("恢复 · " + units.firstOrNull { it.id == row.unitId }?.title.orEmpty() + " · " + row.dateIso + " · " + row.durationMinutes + " 分钟")
+                            }
+                        }
                     }
                     TextButton(viewModel::adjust, enabled = !state.busy) { Text("按课表重排所有学习目标") }
                 }
@@ -237,7 +295,7 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
                     item { RecapCard(goal.id, report) }
                 }
                 item {
-                    GoalStatusCard(goal, state.snapshot, !state.busy, viewModel::confirmPlan)
+                    GoalStatusCard(goal, state.snapshot, !state.busy, viewModel::confirmPlan, { deleteItemTarget = it })
                     if (goal.status in setOf("ACTIVE", "READY")) GoalPaceEditor(goal, !state.busy, viewModel::reviseGoal)
                 }
                 if (units.isNotEmpty()) item {
@@ -303,6 +361,35 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
             dismissButton = { TextButton(onClick = { partialItem = null }) { Text("返回") } }
         )
     }
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("永久删除学习目标？") },
+            text = {
+                Text("“" + target.title.ifBlank { "未命名目标" } + "”及它的学习路线、评估记录、对话和资料都会删除，并重新核算其他学习目标。普通待办和课程表不受影响。此操作无法撤销。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deleteGoal(target.id)
+                    deleteTarget = null
+                }, enabled = !state.busy) { Text("永久删除") }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("保留目标") } }
+        )
+    }
+    deleteItemTarget?.let { item ->
+        AlertDialog(
+            onDismissRequest = { deleteItemTarget = null },
+            title = { Text("从学习计划移除此任务？") },
+            text = { Text("将移除“" + (state.snapshot.units.firstOrNull { it.id == item.unitId }?.title ?: "学习单元") + "”的本次安排，并重新核算其他学习目标。学习单元和既往成绩会保留。") },
+            confirmButton = {
+                TextButton(onClick = { viewModel.removePlannedItem(item.id); deleteItemTarget = null }, enabled = !state.busy) {
+                    Text("移除这次安排")
+                }
+            },
+            dismissButton = { TextButton(onClick = { deleteItemTarget = null }) { Text("保留任务") } }
+        )
+    }
 }
 
 @Composable private fun GoalPicker(goals: List<LearningGoal>, selected: String?, onSelect: (String) -> Unit) {
@@ -310,7 +397,7 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
 }
 
 @Composable private fun GoalStatusCard(goal: LearningGoal, snapshot: LearningSchoolSnapshot,
-    enabled: Boolean, onConfirm: () -> Unit) {
+    enabled: Boolean, onConfirm: () -> Unit, onRemove: (LearningDayItem) -> Unit) {
     val unitCount = snapshot.units.size
     val risk = goal.projectedRisk == "AT_RISK"
     val statusText = when (goal.status) {
@@ -321,13 +408,16 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
         else -> "目标草稿"
     }
     Card { Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text(goal.title.ifBlank { "你的学习目标" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(goal.title.ifBlank { "你的学习目标" }, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+
+        }
         Text(goal.outcome.ifBlank { "继续和老师聊聊你想达到的结果" }, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(listOfNotNull(statusText, if (unitCount > 0) "$unitCount 个单元" else null,
             goal.targetDate?.let { "截止 $it" }).joinToString(" · "), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
         if (risk) Text("目前的空闲时间可能不够。可以延长期限，或告诉老师先学哪一部分。", color = MaterialTheme.colorScheme.error)
         if (goal.status in setOf("READY", "ACTIVE") && snapshot.weekItems.isNotEmpty()) {
-            LearningWeek(goal.id, snapshot, preview = goal.status == "READY")
+            LearningWeek(goal.id, snapshot, preview = goal.status == "READY", onRemove = onRemove)
         }
         if (goal.sourceNote.isNotBlank()) Text(goal.sourceNote.take(260), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (goal.status == GoalStatus.READY.name) Button(onClick = onConfirm, enabled = enabled) {
@@ -336,7 +426,7 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
     } }
 }
 
-@Composable private fun TodayLearningCard(items: List<LearningDayItem>, blocks: Map<String, String>, unitTitle: (String) -> String, onStart: (String) -> Unit, onMark: (String, StudyItemStatus) -> Unit, onPartial: (LearningDayItem) -> Unit) {
+@Composable private fun TodayLearningCard(items: List<LearningDayItem>, blocks: Map<String, String>, unitTitle: (String) -> String, onStart: (String) -> Unit, onMark: (String, StudyItemStatus) -> Unit, onPartial: (LearningDayItem) -> Unit, onDelete: (LearningDayItem) -> Unit) {
     val today = LocalDate.now().toString()
     val overdue = items.filter { it.dateIso < today }
     val todayItems = items.filter { it.dateIso == today }
@@ -345,14 +435,14 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
         Text("不规定你几点完成。把这些量做完，系统会根据结果安排下一次复习。", style = MaterialTheme.typography.bodySmall)
         if (overdue.isNotEmpty()) {
             Text("之前的任务 · 先核对完成情况", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            overdue.forEach { item -> LearningDayRow(item, blocks[item.id], unitTitle, onStart, onMark, onPartial) }
+            overdue.forEach { item -> LearningDayRow(item, blocks[item.id], unitTitle, onStart, onMark, onPartial, onDelete) }
         }
         if (todayItems.isNotEmpty()) Text("今天", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        todayItems.forEach { item -> LearningDayRow(item, blocks[item.id], unitTitle, onStart, onMark, onPartial) }
+        todayItems.forEach { item -> LearningDayRow(item, blocks[item.id], unitTitle, onStart, onMark, onPartial, onDelete) }
     } }
 }
 
-@Composable private fun LearningDayRow(item: LearningDayItem, block: String?, unitTitle: (String) -> String, onStart: (String) -> Unit, onMark: (String, StudyItemStatus) -> Unit, onPartial: (LearningDayItem) -> Unit) {
+@Composable private fun LearningDayRow(item: LearningDayItem, block: String?, unitTitle: (String) -> String, onStart: (String) -> Unit, onMark: (String, StudyItemStatus) -> Unit, onPartial: (LearningDayItem) -> Unit, onDelete: (LearningDayItem) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) { Text(unitTitle(item.unitId), fontWeight = FontWeight.Medium); Text(item.quantifiableTarget.ifBlank { "完成本节并通过检验" }, style = MaterialTheme.typography.bodySmall); Text(item.durationMinutes.toString() + " 分钟 · " + (if (item.kind == "REVIEW") "复习" else item.dateIso), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -372,11 +462,14 @@ fun LearningSchoolScreen(viewModel: LearningSchoolViewModel, onSetup: () -> Unit
             if (showReason) Text(item.rationale, style = MaterialTheme.typography.bodySmall)
         }
         if (block == null && item.kind != "REVIEW" && item.status == "PLANNED") {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { onMark(item.id, StudyItemStatus.COMPLETED) }) { Text("已做完") }
                 if (item.targetCount > 0) TextButton(onClick = { onPartial(item) }) { Text("做了一部分") }
                 TextButton(onClick = { onMark(item.id, StudyItemStatus.NEEDS_REPLAN) }) { Text("还没做") }
             }
+        }
+        if (item.kind == "NEW" && item.status in setOf("PLANNED", "NEEDS_REPLAN") && (item.completedCount ?: 0) == 0) {
+            TextButton(onClick = { onDelete(item) }) { Text("移除这次安排") }
         }
     }
 }

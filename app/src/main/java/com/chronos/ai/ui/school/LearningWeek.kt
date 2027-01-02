@@ -23,7 +23,7 @@ import com.chronos.ai.school.LearningSchoolSnapshot
 
 /** Selecting a later date shows its workload without starting that lesson. */
 @Composable
-internal fun LearningWeek(goalId: String, snapshot: LearningSchoolSnapshot, preview: Boolean) {
+internal fun LearningWeek(goalId: String, snapshot: LearningSchoolSnapshot, preview: Boolean, onRemove: (com.chronos.ai.school.LearningDayItem) -> Unit) {
     val start = snapshot.weekStart
     val days = remember(start, snapshot.weekItems) {
         val grouped = snapshot.weekItems.groupBy { it.dateIso }
@@ -74,6 +74,9 @@ internal fun LearningWeek(goalId: String, snapshot: LearningSchoolSnapshot, prev
         }
         Text("$prefix · " + names[row.unitId].orEmpty() + "  " + row.quantifiableTarget,
             style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant)
+        if (!preview && row.dateIso > snapshot.weekStart.toString() && row.kind == "NEW" && row.status == "PLANNED" && (row.completedCount ?: 0) == 0) {
+            TextButton({ onRemove(row) }) { Text("移除这次安排") }
+        }
     }
     if (tasks.size > 2) TextButton({ expanded = !expanded }) {
         Text(if (expanded) "收起" else "再看 ${tasks.size - 2} 项")

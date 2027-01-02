@@ -34,6 +34,20 @@ class CloudRelayTest {
         { _, _ -> }, { code, _ -> cloudErrorHint(code) }
     )
 
+    @Test fun serverDisconnectAfterAcceptingPostDoesNotReplay() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(MockResponse().setResponseCode(401))
+        val failure = runCatching {
+            CloudResponseReader.request(com.chronos.ai.data.remote.OpenAiClientFactory.createOkHttpClient(),
+                server.url("/v1/chat/completions").toString(), "local-fixture",
+                ChatCompletionRequest("model", listOf(OpenAiMessage.text("user", "测试")), stream = true),
+                { _, _ -> }, { code, _ -> cloudErrorHint(code) })
+        }.exceptionOrNull()!!
+        assertEquals(1, server.requestCount)
+        assertTrue(isInterruptedRelay(failure))
+        assertFalse(isRetryableCloudFailure(failure))
+    }
+
     @Test fun streamOptionsRejectionKeepsStreamingWithoutUsage() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(400).setBody("unsupported stream_options"))
         server.enqueue(MockResponse().setBody("data: $data\n\ndata: [DONE]\n\n"))

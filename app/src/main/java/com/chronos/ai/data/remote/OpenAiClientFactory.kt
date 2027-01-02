@@ -40,7 +40,7 @@ object OpenAiClientFactory {
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS) // 兼顾长文本/推理模型响应耗时
             .writeTimeout(30, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
+            .retryOnConnectionFailure(false)
             .addInterceptor(logging)
             .build()
     }

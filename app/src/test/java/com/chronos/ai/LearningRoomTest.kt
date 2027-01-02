@@ -67,4 +67,50 @@ class LearningRoomTest {
         assertEquals(first, dao.getUnit(first.id))
         assertEquals(item, dao.getDayItem(item.id))
     }
+
+    @Test fun cancellationIsAtomicAndPreservesHistory() = runBlocking {
+        val locked = listOf(item.copy(id="review", kind="REVIEW"), item.copy(id="partial", completedCount=2),
+            item.copy(id="started", status="IN_PROGRESS"), item.copy(id="done", status="COMPLETED"))
+        dao.importItems(locked)
+        locked.forEach { assertEquals(0, dao.cancelNewItem(it.id, 10)); assertEquals(it, dao.getDayItem(it.id)) }
+        assertEquals(1, dao.cancelNewItem(item.id, 10))
+        assertEquals(0, dao.cancelNewItem(item.id, 11))
+        assertEquals("CANCELLED", dao.getDayItem(item.id)?.status)
+        assertTrue(dao.unfinished(first.id).none { it.id == item.id })
+        assertEquals(first, dao.getUnit(first.id))
+    }
+
+    @Test fun deletingGoalCascadesOnlyItsLearningHistoryAndReturnsItsMaterialsForCleanup() = runBlocking {
+        val other = goal.copy(id = "other", title = "保留的目标")
+        val otherUnit = first.copy(id = "other-unit", goalId = other.id)
+        val otherItem = item.copy(id = "other-item", goalId = other.id, unitId = otherUnit.id)
+        dao.putGoal(other)
+        dao.importUnits(listOf(otherUnit))
+        dao.importItems(listOf(otherItem))
+        dao.putMessage(LearningMessage(id = "message-g", goalId = goal.id, turnIndex = 0, role = "user", content = "删除目标测试"))
+        dao.putMessage(LearningMessage(id = "message-other", goalId = other.id, turnIndex = 0, role = "user", content = "保留目标测试"))
+        val material = LearningMaterial(id = "material-g", goalId = goal.id, title = "私人附件", kind = "UPLOAD", workspacePath = "g/source", extractedPath = "g/text", contentHash = "hash-g")
+        val otherMaterial = LearningMaterial(id = "material-other", goalId = other.id, title = "其他目标附件", kind = "UPLOAD", workspacePath = "other/source", extractedPath = "other/text", contentHash = "hash-other")
+        dao.putMaterial(material)
+        dao.putMaterial(otherMaterial)
+        dao.putAssessment(LearningAssessment(id = "assessment-g", goalId = goal.id, unitId = first.id, dayItemId = item.id,
+            recallAnswer = "答案", transferAnswer = "应用", score = 60, passed = false, feedback = "需要补救"))
+
+        val removed = requireNotNull(dao.removeGoal(goal.id))
+
+        assertEquals(goal.title, removed.title)
+        assertEquals(listOf(material), removed.materials)
+        assertNull(dao.getGoal(goal.id))
+        assertNull(dao.getUnit(first.id))
+        assertNull(dao.getDayItem(item.id))
+        assertNull(dao.getMaterial(material.id))
+        assertTrue(dao.messages(goal.id).isEmpty())
+        assertTrue(dao.allAssessments().isEmpty())
+        assertEquals(other, dao.getGoal(other.id))
+        assertEquals(otherUnit, dao.getUnit(otherUnit.id))
+        assertEquals(otherItem, dao.getDayItem(otherItem.id))
+        assertEquals(listOf("message-other"), dao.messages(other.id).map { it.id })
+        assertEquals(listOf(otherMaterial), dao.materials(other.id))
+        assertNull(dao.removeGoal(goal.id))
+    }
 }

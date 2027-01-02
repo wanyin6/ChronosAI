@@ -24,6 +24,8 @@ data class LearningGoal(
     val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = System.currentTimeMillis()
 )
 
+data class LearningGoalRemoval(val title: String, val materials: List<LearningMaterial>)
+
 @Serializable
 @Entity(tableName = "learning_messages", indices = [Index(value = ["goalId", "turnIndex"], unique = true), Index("createdAt")], foreignKeys = [ForeignKey(entity = LearningGoal::class, parentColumns = ["id"], childColumns = ["goalId"], onDelete = ForeignKey.CASCADE)])
 data class LearningMessage(
@@ -111,6 +113,12 @@ interface LearningDao {
     @Insert suspend fun putGoals(goals: List<LearningGoal>)
     @Update suspend fun updateGoal(goal: LearningGoal)
     @Query("DELETE FROM learning_goals WHERE id = :id") suspend fun deleteGoal(id: String)
+    @Transaction suspend fun removeGoal(id: String): LearningGoalRemoval? {
+        val goal = getGoal(id) ?: return null
+        val files = materials(id)
+        deleteGoal(id)
+        return LearningGoalRemoval(goal.title, files)
+    }
 
     @Query("SELECT * FROM learning_messages WHERE goalId = :goalId ORDER BY turnIndex") fun observeMessages(goalId: String): Flow<List<LearningMessage>>
     @Query("SELECT * FROM learning_messages WHERE goalId = :goalId ORDER BY turnIndex") suspend fun messages(goalId: String): List<LearningMessage>
@@ -156,6 +164,13 @@ interface LearningDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertUnit(unit: LearningUnit)
     @Update suspend fun updateUnit(unit: LearningUnit)
 
+
+    @Query("SELECT * FROM learning_day_items WHERE goalId=:goalId AND status='CANCELLED' AND kind='NEW' ORDER BY updatedAt DESC")
+    fun observeRemoved(goalId: String): Flow<List<LearningDayItem>>
+
+    @Query("""UPDATE learning_day_items SET status='CANCELLED', updatedAt=:now
+        WHERE id=:id AND kind='NEW' AND status IN ('PLANNED','NEEDS_REPLAN') AND COALESCE(completedCount,0)=0""")
+    suspend fun cancelNewItem(id: String, now: Long): Int
 
     @Query("SELECT * FROM learning_day_items WHERE id = :itemId") suspend fun getDayItem(itemId: String): LearningDayItem?
     @Query("SELECT * FROM learning_day_items WHERE goalId = :goalId AND dateIso BETWEEN :fromDate AND :toDate ORDER BY dateIso, COALESCE(startMinute, 1440)") suspend fun dayItems(goalId: String, fromDate: String, toDate: String): List<LearningDayItem>

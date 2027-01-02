@@ -85,6 +85,37 @@ class SchoolComposeTest {
         assertTrue(model.calls.isEmpty())
     }
 
+    @Test fun removeRestoreAndDeleteFromSchoolWithoutModelCalls() {
+        val app = AppContainer(ApplicationProvider.getApplicationContext())
+        val dao = app.database.learningDao()
+        val today = LocalDate.now().toString()
+        runBlocking {
+            dao.putGoal(LearningGoal("g", title = "函数入门", status = "ACTIVE"))
+            dao.importUnits(listOf(LearningUnit("u", "g", 1, "函数", "理解映射", "检验", estimateMinutes = 15, status = "READY")))
+            dao.importItems(listOf(LearningDayItem("i", "g", "u", today, durationMinutes = 15)))
+        }
+        val model = ScriptedSchoolModel().apply { handler = { _, _ -> Json.encodeToString(sampleLesson()) } }
+        val view = LearningSchoolViewModel(app.school(model))
+        val restore = StateRestorationTester(ui)
+        restore.setContent { MaterialTheme { LearningSchoolScreen(view) {} } }
+        waitFor(view) { view.state.value.snapshot.todayItems.isNotEmpty() }
+        ui.onNodeWithText("开始今天的学习").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("移除这次安排").performScrollTo().performClick()
+        ui.onNode(hasText("移除这次安排") and hasAnyAncestor(isDialog())).performClick()
+        waitFor(view) { !view.state.value.busy && view.state.value.snapshot.removed.size == 1 }
+        ui.onNodeWithText("已移除的安排", substring = true).performScrollTo().performClick()
+        ui.onNodeWithText("恢复 · 函数", substring = true).performScrollTo().performClick()
+        waitFor(view) { !view.state.value.busy && view.state.value.snapshot.todayItems.size == 1 }
+        ui.onNodeWithContentDescription("删除此学习目标").performClick()
+        ui.onNodeWithText("保留目标").performClick()
+        assertNotNull(runBlocking { dao.getGoal("g") })
+        ui.onNodeWithContentDescription("删除此学习目标").performClick()
+        ui.onNodeWithText("永久删除").performClick()
+        waitFor(view) { view.state.value.goals.isEmpty() && view.state.value.selectedGoalId == null }
+        assertNull(runBlocking { dao.getUnit("u") })
+        assertTrue(model.calls.isEmpty())
+    }
+
     @Test fun lessonStepsPairingAndDraftResumeOnCompactScreen() {
         val app = AppContainer(ApplicationProvider.getApplicationContext())
         val dao = app.database.learningDao()

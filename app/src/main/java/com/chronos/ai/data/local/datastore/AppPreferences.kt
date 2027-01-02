@@ -47,6 +47,7 @@ data class AppConfig(
     val cloudPrivacyCustomTerms: String = "",
     val selectedLocalModelId: String = com.chronos.ai.ai.local.FAST_MODEL,
     val webSearchEnabled: Boolean = false,
+    val relayCompatibility: Boolean = false,
     val noAlarmBeforeFirstClassEnd: Boolean = true,
     val weekendEarliestAlarmTime: String = "11:00",
     val whaleWidgetEnabled: Boolean = true,
@@ -138,6 +139,7 @@ class AppPreferences(private val context: Context) {
         val REDACT_CLOUD_PERSONAL_DATA = booleanPreferencesKey("redact_cloud_personal_data")
         val CLOUD_PRIVACY_CUSTOM_TERMS = stringPreferencesKey("cloud_privacy_custom_terms")
         val SELECTED_LOCAL_MODEL_ID = stringPreferencesKey("selected_local_model_id")
+        val RELAY_COMPATIBILITY = booleanPreferencesKey("relay_compatibility")
         val WEB_SEARCH_ENABLED = booleanPreferencesKey("web_search_enabled")
         val NO_ALARM_BEFORE_FIRST_CLASS_END = booleanPreferencesKey("no_alarm_before_first_class_end")
         val WEEKEND_EARLIEST_ALARM_TIME = stringPreferencesKey("weekend_earliest_alarm_time")
@@ -172,6 +174,7 @@ class AppPreferences(private val context: Context) {
             cloudPrivacyCustomTerms = prefs[Keys.CLOUD_PRIVACY_CUSTOM_TERMS] ?: "",
             selectedLocalModelId = prefs[Keys.SELECTED_LOCAL_MODEL_ID]?.takeIf { it.isNotBlank() }
                 ?: com.chronos.ai.ai.local.FAST_MODEL,
+            relayCompatibility = prefs[Keys.RELAY_COMPATIBILITY] ?: false,
             webSearchEnabled = prefs[Keys.WEB_SEARCH_ENABLED] ?: false,
             noAlarmBeforeFirstClassEnd = prefs[Keys.NO_ALARM_BEFORE_FIRST_CLASS_END] ?: true,
             weekendEarliestAlarmTime = prefs[Keys.WEEKEND_EARLIEST_ALARM_TIME]?.takeIf { it.isNotBlank() }
@@ -302,6 +305,10 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.SELECTED_LOCAL_MODEL_ID] = modelId
         }
+    }
+
+    suspend fun setRelayCompatibility(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.RELAY_COMPATIBILITY] = enabled }
     }
 
     suspend fun setWebSearchEnabled(enabled: Boolean) {

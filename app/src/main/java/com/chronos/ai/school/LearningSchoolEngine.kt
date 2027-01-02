@@ -104,7 +104,8 @@ data class LearningSchoolSnapshot(
     val todayItems: List<LearningDayItem> = emptyList(),
     val weekStart: LocalDate = LocalDate.now(),
     val weekItems: List<LearningDayItem> = emptyList(),
-    val recap: LearningRecap? = null
+    val recap: LearningRecap? = null,
+    val removed: List<LearningDayItem> = emptyList()
 )
 
 data class LearningLessonResult(val unit: LearningUnit, val lesson: LearningLesson, val dayItemId: String? = null) {
@@ -137,6 +138,7 @@ class LearningSchoolEngine(
         if (dao.allGoals().none { it.status == "ACTIVE" }) return null
         return rebalanceAllGoals()
     }
+    suspend fun setCompatibility(enabled: Boolean) = preferences.setRelayCompatibility(enabled)
     fun toggleSearch(scope: kotlinx.coroutines.CoroutineScope) = scope.launch {
         preferences.setWebSearchEnabled(!preferences.getConfig().webSearchEnabled)
     }
@@ -152,6 +154,8 @@ class LearningSchoolEngine(
             dao.observeStudyWeek(goalId, date.toString(), date.plusDays(6).toString()), recap) { messages, units, materials, days, report ->
             LearningSchoolSnapshot(messages, units, materials, days.filter { it.dateIso <= date.toString() },
                 date, days.filter { it.dateIso >= date.toString() }, report)
+        }.combine(dao.observeRemoved(goalId)) { snapshot, removed ->
+            snapshot.copy(removed = removed.filter { row -> snapshot.units.any { it.id == row.unitId && it.status != "MASTERED" } })
         }
     }
 
@@ -195,6 +199,17 @@ class LearningSchoolEngine(
         val deleted = workspace.deleteMaterial(material.workspacePath, material.extractedPath)
         if (deleted) dao.deleteMaterial(materialId)
         return deleted
+    }
+
+    suspend fun deleteGoal(goalId: String): String {
+        val removal = dao.removeGoal(goalId) ?: return "这个学习目标已不存在。"
+        val unremovedFiles = removal.materials.count { material ->
+            !workspace.deleteMaterial(material.workspacePath, material.extractedPath)
+        }
+        val scheduleNote = runCatching { rebalanceAllGoals() }.getOrElse { "其他目标保留原计划，可稍后手动重排。" }
+        val title = removal.title.ifBlank { "未命名目标" }
+        val fileNote = if (unremovedFiles == 0) "" else " 还有 $unremovedFiles 份本地材料未能清理。"
+        return "已永久删除「" + title + "」及其学习记录。" + fileNote + "\n" + scheduleNote
     }
 
     suspend fun sendMessage(goalId: String, userText: String, onStage: (String) -> Unit = {}, onOutput: (String) -> Unit = {}): Result<String> {
@@ -654,6 +669,20 @@ class LearningSchoolEngine(
                 else -> ((item.durationMinutes.toLong() * remaining + item.targetCount - 1) / item.targetCount).toInt().coerceAtLeast(5)
             })
         reflow(item.goalId, item, corrected)
+    }
+
+    suspend fun restoreItem(goalId: String, row: LearningDayItem): String {
+        require(row.goalId == goalId && row.status == "CANCELLED" && row.kind == "NEW")
+        require(dao.getUnit(row.unitId)?.status != "MASTERED") { "这个单元已经掌握。" }
+        return reflow(goalId, row, row.copy(status = "PLANNED", dateIso = maxOf(row.dateIso, LocalDate.now().toString()), updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun removePlannedItem(itemId: String): String {
+        require(dao.cancelNewItem(itemId, System.currentTimeMillis()) == 1) {
+            "只能移除未开始的新课。已记录进度或已移除的任务不会改变。"
+        }
+        val scheduleNote = runCatching { rebalanceAllGoals() }.getOrElse { "其他课程未受影响，需要时可以稍后手动重排。" }
+        return "已移除这次新课安排，单元和历史进度保留。\n$scheduleNote"
     }
 
     suspend fun reflow(goalId: String, original: LearningDayItem? = null, correction: LearningDayItem? = null): String {

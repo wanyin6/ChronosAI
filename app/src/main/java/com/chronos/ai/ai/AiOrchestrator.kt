@@ -40,6 +40,7 @@ import okhttp3.OkHttpClient
 import kotlinx.coroutines.delay
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.net.SocketException
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -69,8 +70,19 @@ data class ContextUsageInfo(
 /**
  * AI 对话与多轮 Tool Calling 编排引擎 (Agent Loop)
  */
+internal fun isInterruptedRelay(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.take(8).any {
+        (it is SocketException && it !is java.net.ConnectException) || it is java.io.EOFException ||
+            it is SocketTimeoutException ||
+            Regex("connection reset|econnreset|unexpected end of stream|broken pipe|stream was reset", RegexOption.IGNORE_CASE)
+                .containsMatchIn(it.message.orEmpty())
+    }
+
 internal fun isRetryableCloudFailure(error: Throwable): Boolean {
     if (error is IllegalStateException || error is CancellationException) return false
+    // A reset may happen after the provider accepted and billed the request.
+    // Ask the user before replaying it because the API offers no idempotency contract.
+    if (isInterruptedRelay(error)) return false
     if (error is CloudHttpException) {
         return error.statusCode == 408 || error.statusCode == 409 || error.statusCode == 425 ||
             error.statusCode == 429 || error.statusCode in 500..599
@@ -83,8 +95,7 @@ internal fun isRetryableCloudFailure(error: Throwable): Boolean {
     if (text.contains("api key") || text.contains("api 密钥") || text.contains("接口地址") ||
         text.contains("模型名") || text.contains("协议要求") || text.contains("内容过大")) return false
     return text.contains("timeout") || text.contains("超时") || text.contains("connect") ||
-        text.contains("连接失败") || text.contains("网络") || text.contains("connection reset") ||
-        text.contains("econnreset") || text.contains("unexpected end of stream")
+        text.contains("连接失败") || text.contains("网络")
 }
 
 internal fun cloudErrorText(code: Int, body: String): String {
@@ -150,6 +161,10 @@ class AiOrchestrator(
     private val cloudUsageTracker: CloudUsageTracker? = null,
     private val okHttpClient: OkHttpClient = OpenAiClientFactory.createOkHttpClient()
 ) {
+    private val compatibilityClient by lazy {
+        okHttpClient.newBuilder().protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .connectionPool(okhttp3.ConnectionPool(0, 1, java.util.concurrent.TimeUnit.SECONDS)).build()
+    }
     private val json = OpenAiClientFactory.json
 
     private val _streamingContent = MutableStateFlow("")
@@ -543,9 +558,13 @@ class AiOrchestrator(
 
                 val outcome = responseResult.getOrElse { err ->
                     val suffix = if (affectedTaskIds.isNotEmpty()) CHRONOS_TURN_WRITE_COMMITTED_MARKER else ""
+                    val partial = _streamingContent.value.trim().take(6000)
+                    val fragment = if (partial.isNotEmpty() && (isInterruptedRelay(err) || err.message?.contains("途中断开") == true)) {
+                        "\n\n收到的片段（不完整，未执行本轮操作）\n$partial"
+                    } else ""
                     val errEntity = ChatMessageEntity(
                         role = "assistant",
-                        content = "请求失败：${err.message ?: "未知错误"}$suffix"
+                        content = "请求失败：${err.message ?: "未知错误"}$fragment$suffix"
                     )
                     chatMessageDao.insert(errEntity)
                     return Result.failure(err)
@@ -1012,12 +1031,12 @@ class AiOrchestrator(
             tools = if (useTools) exchange.redactTools(tools) else null,
             toolChoice = if (useTools) "auto" else null,
             temperature = cloudTemperature(config.modelName),
-            stream = if (onStreamText != null) true else null,
-            streamOptions = onStreamText?.let { StreamOptionsDto(includeUsage = true) },
+            stream = if (!config.relayCompatibility && onStreamText != null) true else null,
+            streamOptions = if (config.relayCompatibility) null else onStreamText?.let { StreamOptionsDto(includeUsage = true) },
             maxTokens = maxTokens
         )
         try {
-            val response = CloudResponseReader.request(okHttpClient, url, config.apiKey, reqObj, { text, flush ->
+            val response = CloudResponseReader.request(if (config.relayCompatibility) compatibilityClient else okHttpClient, url, config.apiKey, reqObj, { text, flush ->
                 onStreamText?.invoke(exchange.visibleStream(text, flush))
             }) { status, diagnostic -> safeCloudError(status, diagnostic, config) }
             Result.success(LlmCallOutcome(exchange.restoreInbound(response.message), response.usage))
@@ -1025,11 +1044,13 @@ class AiOrchestrator(
             throw cancelled
         } catch (error: Exception) {
             if (!isActive) throw CancellationException("生成已停止", error)
-            onStreamText?.invoke("")
-            val safe = when (error) {
+            val safe = if (isInterruptedRelay(error)) {
+                IllegalStateException("模型连接中断或超时。请求可能已计费，未自动重发。请检查网络，也可在学习页切换接口兼容模式后手动重试。", error)
+            } else when (error) {
                 is CloudHttpException -> error
                 is SocketTimeoutException -> IOException("云端模型超时，请重试或检查服务状态", error)
                 is java.net.ConnectException, is java.net.UnknownHostException -> IOException("网络连接失败，请检查接口地址和网络", error)
+                is SocketException -> IllegalStateException("与模型服务的连接被重置。请求可能已经计入额度，输入已保留；请检查网络和余额后手动重试。", error)
                 is javax.net.ssl.SSLException -> IllegalStateException("无法验证服务商的 HTTPS 连接，请核对地址与设备时间")
                 is IOException, is IllegalStateException -> error
                 else -> IllegalStateException("无法读取云端结果，请检查模型与接口设置")

@@ -41,3 +41,8 @@
 !/SECURITY.md
 
 .cxx/
+
+# Local handoff notes only
+AI_AGENT_HANDOFF.md
+AGENTS.md
+CHRONOS-PLAN.md

@@ -65,8 +65,6 @@
 
 ## 开发与反馈
 
-维护者可先阅读[开发交接手册](docs/AI_AGENT_HANDOFF.md)，其中列出了学习流程、关键模块、构建方式和验证边界。
-
 - [本地构建、测试与提交变更](CONTRIBUTING.md) · Kotlin、Jetpack Compose、Room、WorkManager
 - [报告故障或提出建议](https://github.com/wanyin6/ChronosAI/issues/new/choose) · [私密报告安全问题](SECURITY.md)
 - [查看全部安装包](https://github.com/wanyin6/ChronosAI/releases) · [查看自动构建](https://github.com/wanyin6/ChronosAI/actions)
